@@ -123,13 +123,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $demographic_json = json_encode($demographics, JSON_UNESCAPED_UNICODE);
             $insert = $conn->prepare('INSERT INTO assessment_responses (patient_id, assignment_id, user_name, user_email, user_mobile, assessment_date, total_score, status_text, responses_data, demographic_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
             $insert->bind_param('iissssisss', $form_patient_id, $assignment_id, $patient_name, $patient_email, $patient_phone, $form_date, $total, $status, $json, $demographic_json);
-            if ($insert->execute()) {
+           if ($insert->execute()) {
+                $new_response_id = (int) $insert->insert_id; // UPDATE se pehle ID save karein
+                $insert->close();
+
                 $update = $conn->prepare("UPDATE assigned_assessments SET status = 'completed' WHERE id = ? LIMIT 1");
                 $update->bind_param('i', $assignment_id);
                 $update->execute();
                 $update->close();
+
                 $_SESSION['bai_csrf_token'] = bin2hex(random_bytes(32));
-                header('Location: bai-assessment-score.php?id=' . (int) $conn->insert_id);
+                header('Location: bai-assessment-score.php?id=' . $new_response_id);
                 exit;
             }
             $error_msg = 'The assessment could not be saved. Please try again.';
@@ -757,7 +761,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (liveScoreEl) liveScoreEl.textContent = String(totalScore);
         if (liveStatusEl) liveStatusEl.textContent = getBaiStatus(totalScore);
         if (progressFill && totalQuestions > 0) {
-            progressFill.style.width = Math.round((answered / totalQuestions) + 100) + '%';
+            progressFill.style.width = Math.round((answered / totalQuestions) * 100) + '%';
         }
     }
 
