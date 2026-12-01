@@ -56,7 +56,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                 $sessions_array[] = $session_token;
                 $updated_sessions_json = json_encode($sessions_array);
 
-                $update_stmt = $conn->prepare("UPDATE users SET sessions = ? WHERE id = ?");
+                $update_stmt = $conn->prepare("UPDATE users SET sessions = ?, last_login_at = NOW() WHERE id = ?");
                 $update_stmt->bind_param("si", $updated_sessions_json, $user['id']);
                 $update_stmt->execute();
                 $update_stmt->close();

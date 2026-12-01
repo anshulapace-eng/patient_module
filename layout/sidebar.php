@@ -489,6 +489,13 @@
                 </ul>
             </div>
 
+              <!-- Y-BOCS (Laravel ybox SSO) -->
+            <a class="nav-link" href="http://127.0.0.1:8000/login" target="_blank" rel="noopener noreferrer" title="Y-BOCS Assessment">
+    <span class="nav-icon"><i class="bi bi-clipboard2-check-fill" aria-hidden="true"></i></span>
+    <span class="nav-text">Y-BOCS Assessment</span>
+    <i class="bi bi-box-arrow-up-right nav-arrow" aria-hidden="true"></i>
+</a>
+
             <div class="sidebar-section-label">Management</div>
 
             <!-- Question Bank -->
