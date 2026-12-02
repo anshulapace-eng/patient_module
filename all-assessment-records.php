@@ -5,6 +5,7 @@ if (session_status() === PHP_SESSION_NONE) {
 ob_start();
 
 require 'config.php';
+require_once 'assessment-session.php';
 
 if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
@@ -32,6 +33,7 @@ $scale_counts = [
     'ymrs' => 0,
     'ace_iii' => 0,
 ];
+$session_schema_error = '';
 
 $scale_meta = [
     'bdi'     => ['code' => 'BDI',     'name' => 'Beck Depression Inventory',  'color' => '#4f46e5', 'bg' => '#eef2ff'],
@@ -46,14 +48,18 @@ if (isset($conn)) {
     $scope = (int) PATIENT_SCOPE_ID;
 
     // 1. BDI (1) & BAI (2)
-    $beck_sql = "SELECT ar.id, aa.assessment_id, ar.patient_id, ar.assessment_date, ar.total_score, ar.status_text,
+    $beck_schema_ready = assessment_session_ensure_schema($conn, 'assessment_responses');
+    if (!$beck_schema_ready) {
+        $session_schema_error = 'Assessment session numbers could not be loaded. Please contact the system administrator.';
+    }
+    $beck_sql = "SELECT ar.id, aa.assessment_id, ar.patient_id, ar.session_number, ar.assessment_date, ar.total_score, ar.status_text,
                         TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(NULLIF(p.last_name, '.'), ''))) AS patient_name,
                         p.phone, p.email
                  FROM assessment_responses ar
                  INNER JOIN assigned_assessments aa ON aa.id = ar.assignment_id AND aa.assessment_id IN (1, 2)
                  INNER JOIN users p ON p.id = ar.patient_id AND p.role_id = 2 AND p.patient_id = {$scope}
                  ORDER BY ar.id DESC";
-    if ($res = $conn->query($beck_sql)) {
+    if ($beck_schema_ready && ($res = $conn->query($beck_sql))) {
         while ($row = $res->fetch_assoc()) {
             $is_bai = ((int) $row['assessment_id'] === 2);
             $key = $is_bai ? 'bai' : 'bdi';
@@ -62,6 +68,7 @@ if (isset($conn)) {
                 'scale' => $key,
                 'id' => (int) $row['id'],
                 'patient_id' => (int) $row['patient_id'],
+                'session_number' => (int) ($row['session_number'] ?? 0),
                 'patient_name' => trim((string) $row['patient_name']) ?: 'Unnamed patient',
                 'contact' => $row['phone'] ?: ($row['email'] ?: 'No contact'),
                 'clinician_name' => 'Self / Clinician',
@@ -76,8 +83,12 @@ if (isset($conn)) {
 
     // 2. BPRS
     $chk = $conn->query("SHOW TABLES LIKE 'bprs_assessments'");
-    if ($chk && $chk->num_rows > 0) {
-        $bprs_sql = "SELECT b.id, b.patient_id, b.assessment_date, b.total_score,
+    $bprs_schema_ready = $chk && $chk->num_rows > 0 && assessment_session_ensure_schema($conn, 'bprs_assessments');
+    if ($chk && $chk->num_rows > 0 && !$bprs_schema_ready) {
+        $session_schema_error = 'Assessment session numbers could not be loaded. Please contact the system administrator.';
+    }
+    if ($bprs_schema_ready) {
+        $bprs_sql = "SELECT b.id, b.patient_id, b.session_number, b.assessment_date, b.total_score,
                             TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(NULLIF(p.last_name, '.'), ''))) AS patient_name,
                             p.phone, p.email,
                             TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(NULLIF(c.last_name, '.'), ''))) AS clinician_name
@@ -92,6 +103,7 @@ if (isset($conn)) {
                     'scale' => 'bprs',
                     'id' => (int) $row['id'],
                     'patient_id' => (int) $row['patient_id'],
+                    'session_number' => (int) ($row['session_number'] ?? 0),
                     'patient_name' => trim((string) $row['patient_name']) ?: 'Unnamed patient',
                     'contact' => $row['phone'] ?: ($row['email'] ?: 'No contact'),
                     'clinician_name' => trim((string) $row['clinician_name']) ?: 'Clinician',
@@ -107,8 +119,12 @@ if (isset($conn)) {
 
     // 3. PANSS
     $chk = $conn->query("SHOW TABLES LIKE 'panss_assessments'");
-    if ($chk && $chk->num_rows > 0) {
-        $panss_sql = "SELECT a.id, a.patient_id, a.assessment_date, a.positive_score, a.negative_score, a.general_score, a.composite_score,
+    $panss_schema_ready = $chk && $chk->num_rows > 0 && assessment_session_ensure_schema($conn, 'panss_assessments');
+    if ($chk && $chk->num_rows > 0 && !$panss_schema_ready) {
+        $session_schema_error = 'Assessment session numbers could not be loaded. Please contact the system administrator.';
+    }
+    if ($panss_schema_ready) {
+        $panss_sql = "SELECT a.id, a.patient_id, a.session_number, a.assessment_date, a.positive_score, a.negative_score, a.general_score, a.composite_score,
                              TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(NULLIF(p.last_name, '.'), ''))) AS patient_name,
                              p.phone, p.email,
                              TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(NULLIF(c.last_name, '.'), ''))) AS clinician_name
@@ -124,6 +140,7 @@ if (isset($conn)) {
                     'scale' => 'panss',
                     'id' => (int) $row['id'],
                     'patient_id' => (int) $row['patient_id'],
+                    'session_number' => (int) ($row['session_number'] ?? 0),
                     'patient_name' => trim((string) $row['patient_name']) ?: 'Unnamed patient',
                     'contact' => $row['phone'] ?: ($row['email'] ?: 'No contact'),
                     'clinician_name' => trim((string) $row['clinician_name']) ?: 'Clinician',
@@ -139,8 +156,12 @@ if (isset($conn)) {
 
     // 4. YMRS
     $chk = $conn->query("SHOW TABLES LIKE 'ymrs_assessments'");
-    if ($chk && $chk->num_rows > 0) {
-        $ymrs_sql = "SELECT y.id, y.patient_id, y.assessment_date, y.total_score,
+    $ymrs_schema_ready = $chk && $chk->num_rows > 0 && assessment_session_ensure_schema($conn, 'ymrs_assessments');
+    if ($chk && $chk->num_rows > 0 && !$ymrs_schema_ready) {
+        $session_schema_error = 'Assessment session numbers could not be loaded. Please contact the system administrator.';
+    }
+    if ($ymrs_schema_ready) {
+        $ymrs_sql = "SELECT y.id, y.patient_id, y.session_number, y.assessment_date, y.total_score,
                             TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(NULLIF(p.last_name, '.'), ''))) AS patient_name,
                             p.phone, p.email,
                             TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(NULLIF(c.last_name, '.'), ''))) AS clinician_name
@@ -156,6 +177,7 @@ if (isset($conn)) {
                     'scale' => 'ymrs',
                     'id' => (int) $row['id'],
                     'patient_id' => (int) $row['patient_id'],
+                    'session_number' => (int) ($row['session_number'] ?? 0),
                     'patient_name' => trim((string) $row['patient_name']) ?: 'Unnamed patient',
                     'contact' => $row['phone'] ?: ($row['email'] ?: 'No contact'),
                     'clinician_name' => trim((string) $row['clinician_name']) ?: 'Clinician',
@@ -172,7 +194,14 @@ if (isset($conn)) {
     // 5. ACE-III
     $chk = $conn->query("SHOW TABLES LIKE 'ace_iii_assessments'");
     if ($chk && $chk->num_rows > 0) {
-        $ace_sql = "SELECT a.id, a.patient_id, a.assessment_date, a.total_score, a.status,
+        require_once 'ace-iii-assessment-schema.php';
+    }
+    $ace_schema_ready = $chk && $chk->num_rows > 0 && !empty($ace_iii_schema_ready);
+    if ($chk && $chk->num_rows > 0 && !$ace_schema_ready) {
+        $session_schema_error = 'Assessment session numbers could not be loaded. Please contact the system administrator.';
+    }
+    if ($ace_schema_ready) {
+        $ace_sql = "SELECT a.id, a.patient_id, a.session_number, a.assessment_date, a.total_score, a.status,
                            TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(NULLIF(p.last_name, '.'), ''))) AS patient_name,
                            p.phone, p.email,
                            TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(NULLIF(c.last_name, '.'), ''))) AS clinician_name
@@ -189,6 +218,7 @@ if (isset($conn)) {
                     'scale' => 'ace_iii',
                     'id' => (int) $row['id'],
                     'patient_id' => (int) $row['patient_id'],
+                    'session_number' => (int) ($row['session_number'] ?? 0),
                     'patient_name' => trim((string) $row['patient_name']) ?: 'Unnamed patient',
                     'contact' => $row['phone'] ?: ($row['email'] ?: 'No contact'),
                     'clinician_name' => trim((string) $row['clinician_name']) ?: 'Waiting for scorer',
@@ -686,6 +716,18 @@ require 'layout/base.php';
         font-weight: 400;
     }
 
+    .ar-session-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: #f0fdfa;
+        color: #0f766e;
+        font-size: 11px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+    }
+
     /* Split Metric Chip for Score & Interpretation */
     .ar-score-chip {
         display: inline-flex;
@@ -917,6 +959,9 @@ require 'layout/base.php';
             <span class="ar-count-badge"><?php echo $filtered_count; ?> Records</span>
         </div>
 
+        <?php if ($session_schema_error !== ''): ?>
+            <div class="ar-empty" role="alert"><?php echo all_rec_e($session_schema_error); ?></div>
+        <?php endif; ?>
         <?php if (empty($filtered_records)): ?>
             <div class="ar-empty">No assessment records match the selected filters.</div>
         <?php else: ?>
@@ -955,6 +1000,7 @@ require 'layout/base.php';
                                             <?php echo all_rec_e($meta['code']); ?>
                                         </span>
                                         <span class="ar-scale-full">(<?php echo all_rec_e($meta['name']); ?>)</span>
+                                        <span class="ar-session-badge">Session #<?php echo (int) ($rec['session_number'] ?? 0) > 0 ? (int) $rec['session_number'] : '—'; ?></span>
                                     </div>
                                 </td>
                                 <td>

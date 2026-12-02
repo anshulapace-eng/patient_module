@@ -5,6 +5,7 @@ if (session_status() === PHP_SESSION_NONE) {
 ob_start();
 
 require 'config.php';
+require_once 'assessment-session.php';
 
 if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
@@ -14,6 +15,10 @@ if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
 $page_title = 'BPRS Assessment Records - Vimhans Academic';
 $records = [];
 $load_error = '';
+$session_schema_ready = assessment_session_ensure_schema($conn, 'bprs_assessments');
+if (!$session_schema_ready) {
+    $load_error = 'Assessment session numbers could not be loaded. Please contact the system administrator.';
+}
 $action_success = '';
 $action_error = '';
 
@@ -57,7 +62,7 @@ function bprs_records_escape($value)
     return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 }
 
-$records_query = "SELECT b.id, b.patient_id, b.clinician_id, b.assessment_date, b.total_score,
+$records_query = "SELECT b.id, b.patient_id, b.clinician_id, b.assessment_date, b.session_number, b.total_score,
         b.score_data, b.clinical_notes,
         TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(NULLIF(p.last_name, '.'), ''))) AS patient_name,
         TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(NULLIF(c.last_name, '.'), ''))) AS clinician_name
@@ -67,7 +72,7 @@ $records_query = "SELECT b.id, b.patient_id, b.clinician_id, b.assessment_date, 
         AND p.patient_id = " . PATIENT_SCOPE_ID . "
     LEFT JOIN users c ON c.id = b.clinician_id
     ORDER BY b.assessment_date DESC, b.id DESC";
-$records_result = $conn->query($records_query);
+$records_result = $session_schema_ready ? $conn->query($records_query) : false;
 
 if ($records_result) {
     while ($record = $records_result->fetch_assoc()) {
@@ -164,7 +169,10 @@ require 'layout/base.php';
                                 ?>
                                 <tr>
                                     <td data-order="<?php echo bprs_records_escape($record['assessment_date']); ?>"><?php echo bprs_records_escape(date('d M Y', strtotime($record['assessment_date']))); ?></td>
-                                    <td><span class="records-client-name"><?php echo bprs_records_escape($client_name); ?></span></td>
+                                    <td>
+                                        <span class="records-client-name"><?php echo bprs_records_escape($client_name); ?></span>
+                                        <br><small>Session #: <?php echo (int) ($record['session_number'] ?? 0) > 0 ? (int) $record['session_number'] : '—'; ?></small>
+                                    </td>
                                     <td><span class="records-score">BPRS: <?php echo (int) $record['total_score']; ?> / 126</span></td>
                                     <td><?php echo bprs_records_escape($clinician); ?></td>
                                     <td>

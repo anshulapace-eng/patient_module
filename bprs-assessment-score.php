@@ -5,6 +5,7 @@ if (session_status() === PHP_SESSION_NONE) {
 
 require 'config.php';
 require 'assessment-demographics.php';
+require_once 'assessment-session.php';
 
 if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
@@ -19,6 +20,7 @@ function bprs_score_escape($value)
 $page_title = 'BPRS Score Report - Vimhans Academic';
 $record = null;
 $load_error = '';
+$session_schema_ready = assessment_session_ensure_schema($conn, 'bprs_assessments');
 $assessment_id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
 
 $items = [
@@ -56,9 +58,12 @@ $rating_labels = [
 if ($assessment_id === false || $assessment_id < 1) {
     http_response_code(400);
     $load_error = 'The assessment link is invalid.';
+} elseif (!$session_schema_ready) {
+    http_response_code(500);
+    $load_error = 'Assessment session number could not be loaded.';
 } else {
     $stmt = $conn->prepare(
-        'SELECT b.id, b.assessment_date, b.total_score, b.score_data, b.clinical_notes, b.demographic_data,
+        'SELECT b.id, b.session_number, b.assessment_date, b.total_score, b.score_data, b.clinical_notes, b.demographic_data,
                 TRIM(CONCAT(COALESCE(p.first_name, \'\'), \' \', COALESCE(NULLIF(p.last_name, \'.\'), \'\'))) AS patient_name,
                 TRIM(CONCAT(COALESCE(c.first_name, \'\'), \' \', COALESCE(NULLIF(c.last_name, \'.\'), \'\'))) AS clinician_name
          FROM bprs_assessments b
@@ -159,6 +164,7 @@ if ($record) {
     // Exact 2-Column Header Order (Client Name first from dropdown, followed by client's exact sequence)
     $demographics = [
         'Client Name'             => $patient_name,
+        'Session Number'          => (int) ($record['session_number'] ?? 0) > 0 ? (int) $record['session_number'] : '—',
         'Date'                    => $formatted_date,
         'UHID'                    => $get_demo(['uhid']),
         'Age / Gender'            => $age_gender_combined,

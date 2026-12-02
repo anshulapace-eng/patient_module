@@ -5,6 +5,7 @@ if (session_status() === PHP_SESSION_NONE) {
 ob_start();
 
 require 'config.php';
+require_once 'assessment-session.php';
 
 if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
@@ -15,6 +16,10 @@ $assessment_id = 2;
 $page_title = 'BAI Assessment Records - Vimhans Academic';
 $records = [];
 $load_error = '';
+$session_schema_ready = assessment_session_ensure_schema($conn, 'assessment_responses');
+if (!$session_schema_ready) {
+    $load_error = 'Assessment session numbers could not be loaded. Please contact the system administrator.';
+}
 $flash_success = '';
 $flash_error = '';
 
@@ -84,7 +89,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_response_id'])
 }
 
 // Fetch Only Completed Records
-if (isset($conn)) {
+if (isset($conn) && $session_schema_ready) {
     $query = "SELECT
         ar.id AS response_id,
         aa.id AS assignment_id,
@@ -96,6 +101,7 @@ if (isset($conn)) {
         u.email,
         a.title AS assessment_title,
         ar.total_score,
+        ar.session_number,
         ar.status_text AS result_status,
         ar.assessment_date AS completed_date
     FROM assessment_responses ar
@@ -664,6 +670,7 @@ require 'layout/base.php';
                             </td>
                             <td>
                                 <span class="assessment-title"><?php echo bai_rec_escape($record['assessment_title']); ?></span>
+                                <span class="patient-meta">Session #: <?php echo (int) ($record['session_number'] ?? 0) > 0 ? (int) $record['session_number'] : '—'; ?></span>
                             </td>
                             <td><?php echo !empty($record['completed_date']) ? date('d M Y', strtotime($record['completed_date'])) : (!empty($record['assigned_date']) ? date('d M Y', strtotime($record['assigned_date'])) : '<span class="muted">—</span>'); ?></td>
                             <td>

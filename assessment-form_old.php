@@ -7,6 +7,7 @@ error_reporting(E_ALL);
 ini_set('display_errors', 1);
 
 include 'config.php'; // Database connection ($conn)
+require_once 'assessment-session.php';
 
 // 1. URL se public parameters pakdein
 $assessment_id = isset($_GET['assessment_id']) ? intval($_GET['assessment_id']) : 0;
@@ -21,10 +22,18 @@ $user_name = '';
 $user_mobile = '';
 $user_email = '';
 $assessment_date = '';
+$error_msg = '';
 $results = [];
 
 if ($assessment_id <= 0 || $patient_id_get <= 0 || !isset($conn)) {
     die("<div style='text-align:center; padding: 50px; font-family: sans-serif;'><h2>Invalid Assessment Link</h2><p>Please check the URL provided to you.</p></div>");
+}
+if (!assessment_session_ensure_schema($conn, 'assessment_responses')) {
+    die("<div style='text-align:center; padding: 50px; font-family: sans-serif;'><h2>Unable to Prepare Assessment</h2><p>Please contact the system administrator.</p></div>");
+}
+$session_number_preview = assessment_session_next_number($conn, 'assessment_responses', $patient_id_get, $assessment_id);
+if ($session_number_preview === false) {
+    die("<div style='text-align:center; padding: 50px; font-family: sans-serif;'><h2>Unable to Prepare Session Number</h2><p>Please try again later.</p></div>");
 }
 
 // Security Check: Confirm karein ki ye assignment actually exist karti hai
@@ -187,22 +196,37 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
     if (isset($conn)) {
         $json_results = json_encode($results);
-        $sql = "INSERT INTO assessment_responses (patient_id, assignment_id, course_id, lesson_id, user_name, user_email, user_mobile, assessment_date, total_score, status_text, responses_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-            
-        if ($stmt = $conn->prepare($sql)) {
-            $stmt->bind_param("iiiissssiss", $patient_id, $assignment_id, $course_id, $lesson_id, $user_name, $user_email, $user_mobile, $assessment_date, $total_score, $status_text, $json_results);
-            $stmt->execute();
+        $session_number = assessment_session_next_number($conn, 'assessment_responses', $patient_id, $assessment_id);
+        $sql = "INSERT INTO assessment_responses (patient_id, assessment_id, session_number, assignment_id, course_id, lesson_id, user_name, user_email, user_mobile, assessment_date, total_score, status_text, responses_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        $response_saved = false;
+
+        if ($session_number === false) {
+            error_log('Legacy assessment session number could not be generated for patient ' . (int) $patient_id);
+            $error_msg = 'The session number could not be generated. Please try again.';
+        } elseif ($stmt = $conn->prepare($sql)) {
+            $stmt->bind_param("iiiiiissssiss", $patient_id, $assessment_id, $session_number, $assignment_id, $course_id, $lesson_id, $user_name, $user_email, $user_mobile, $assessment_date, $total_score, $status_text, $json_results);
+            $response_saved = $stmt->execute();
+            if (!$response_saved) {
+                error_log('Legacy assessment insert failed: ' . $stmt->error);
+                $error_msg = 'The assessment could not be saved. Please try again.';
+            }
             $stmt->close();
+        } else {
+            error_log('Legacy assessment insert prepare failed: ' . $conn->error);
+            $error_msg = 'The assessment could not be saved. Please try again.';
         }
 
         // Update status to 'completed' in assigned_assessments
-        if ($patient_id > 0 && $assessment_id > 0) {          
+        if ($response_saved && $patient_id > 0 && $assessment_id > 0) {
             $update_sql = "UPDATE assigned_assessments SET status = 'completed' WHERE patient_id = ? AND assessment_id = ?";
             if ($update_stmt = $conn->prepare($update_sql)) {
                 $update_stmt->bind_param("ii", $patient_id, $assessment_id);
                 $update_stmt->execute();
                 $update_stmt->close();
             }
+        }
+        if (!$response_saved) {
+            $submitted = false;
         }
     }
 }
@@ -347,6 +371,9 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 </style>
 
 <div class="bai-container animate-enter">
+    <?php if (!$submitted && $error_msg !== ''): ?>
+        <div class="alert alert-danger" role="alert"><?php echo htmlspecialchars($error_msg, ENT_QUOTES, 'UTF-8'); ?></div>
+    <?php endif; ?>
     
     <?php if (!$submitted): ?>
         
@@ -391,6 +418,9 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                         <label>Assessment Date *</label>
                         <div class="form-control-plaintext"><?php echo date('Y-m-d'); ?></div>
                         <input type="hidden" name="assessment_date" value="<?php echo date('Y-m-d'); ?>">
+                    </div>
+                    <div class="form-group">
+                        <?php echo assessment_session_field($session_number_preview, 'assessment_session_number'); ?>
                     </div>
                 </div>
             </div>

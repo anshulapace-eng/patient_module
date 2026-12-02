@@ -5,6 +5,7 @@ require 'config.php';
 require 'ymrs-assessment-items.php';
 require 'ymrs-assessment-schema.php';
 require 'assessment-demographics.php';
+require 'assessment-session.php';
 
 if (!isset($_SESSION['user_login']) || (int)($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
@@ -13,6 +14,7 @@ if (!isset($_SESSION['user_login']) || (int)($_SESSION['role'] ?? 0) !== 1) {
 
 $page_title = 'YMRS Assessment - Vimhans Academic';
 $patients = [];
+$patient_next_sessions = [];
 $success_msg = '';
 $error_msg = '';
 $score_errors = [];
@@ -23,19 +25,43 @@ $form_patient_id = $form_patient_id === false ? 0 : (int)$form_patient_id;
 $form_date = is_string($_POST['assessment_date'] ?? null) ? $_POST['assessment_date'] : date('Y-m-d');
 $form_notes = is_string($_POST['clinical_notes'] ?? null) ? $_POST['clinical_notes'] : '';
 $clinician_name = trim((string)($_SESSION['name'] ?? ''));
-$demographics = assessment_demographics_normalize($_POST['demographics'] ?? []);
+
+$raw_demo = is_array($_POST['demographics'] ?? null) ? $_POST['demographics'] : [];
+$demographics = assessment_demographics_normalize($raw_demo);
 $demographics['date'] = $demographics['date'] ?: $form_date;
+$demographics['contact_no_of_caregiver'] = trim((string)($raw_demo['contact_no_of_caregiver'] ?? ($demographics['contact_no_of_caregiver'] ?? '')));
+$demographics['gender'] = trim((string)($raw_demo['gender'] ?? ($demographics['gender'] ?? '')));
+
+$ymrs_schema_ready = $ymrs_schema_ready && assessment_session_ensure_schema($conn, 'ymrs_assessments');
+if (!$ymrs_schema_ready) {
+    $error_msg = 'The session number could not be prepared. Please contact the system administrator.';
+}
 
 if (!isset($_SESSION['ymrs_csrf_token'])) {
     $_SESSION['ymrs_csrf_token'] = bin2hex(random_bytes(32));
 }
 
+$session_number_preview = '';
 if ($ymrs_schema_ready) {
     $result = $conn->query('SELECT id, first_name, last_name, email FROM users WHERE role_id = 2 AND patient_id = ' . PATIENT_SCOPE_ID . ' ORDER BY first_name, last_name');
     if ($result) {
         while ($row = $result->fetch_assoc()) {
             $patients[] = $row;
+            $patient_next_sessions[(int)$row['id']] = 1;
         }
+    }
+
+    // Har patient ka next session number pre-calculate karein
+    $sess_res = $conn->query('SELECT patient_id, COALESCE(MAX(session_number), 0) AS max_session FROM ymrs_assessments GROUP BY patient_id');
+    if ($sess_res) {
+        while ($srow = $sess_res->fetch_assoc()) {
+            $pid = (int)$srow['patient_id'];
+            $patient_next_sessions[$pid] = ((int)$srow['max_session']) + 1;
+        }
+    }
+
+    if ($form_patient_id > 0) {
+        $session_number_preview = $patient_next_sessions[$form_patient_id] ?? 1;
     }
 }
 
@@ -78,23 +104,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ymrs']) && $ym
         }
 
         if ($error_msg === '') {
-            $demographics = assessment_demographics_normalize($_POST['demographics'] ?? []);
-            $demographics['date'] = $demographics['date'] ?: $form_date;
-            $demographics['filled_by'] = $demographics['filled_by'] ?: $clinician_name;
-            $stmt = $conn->prepare('INSERT INTO ymrs_assessments (patient_id, clinician_id, assessment_date, total_score, score_data, clinical_notes, demographic_data) VALUES (?, ?, ?, ?, ?, ?, ?)');
-            $score_json = json_encode($scores);
-            $demographic_json = json_encode($demographics, JSON_UNESCAPED_UNICODE);
-            $clinician_id = (int)($_SESSION['user_id'] ?? 0);
-            $stmt->bind_param('iisisss', $form_patient_id, $clinician_id, $form_date, $total, $score_json, $form_notes, $demographic_json);
-            if ($stmt->execute()) {
-                $saved_record_id = (int) $stmt->insert_id;
-                $_SESSION['ymrs_saved_score'] = $total;
-                $_SESSION['ymrs_csrf_token'] = bin2hex(random_bytes(32));
-                $stmt->close();
-                header('Location: ymrs-assessment-score.php?id=' . $saved_record_id);
-                exit;
+            $session_number = assessment_session_next_number($conn, 'ymrs_assessments', $form_patient_id);
+            if ($session_number === false) {
+                $error_msg = 'The session number could not be generated. Please try again.';
+            } else {
+                $demographics = assessment_demographics_normalize($raw_demo);
+                $demographics['date'] = $demographics['date'] ?: $form_date;
+                $demographics['filled_by'] = $demographics['filled_by'] ?: $clinician_name;
+                $demographics['session_number'] = (string)$session_number;
+                $demographics['contact_no_of_caregiver'] = trim((string)($raw_demo['contact_no_of_caregiver'] ?? ''));
+                $demographics['gender'] = trim((string)($raw_demo['gender'] ?? ''));
+
+                $stmt = $conn->prepare('INSERT INTO ymrs_assessments (patient_id, session_number, clinician_id, assessment_date, total_score, score_data, clinical_notes, demographic_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+                if (!$stmt) {
+                    error_log('YMRS insert prepare failed: ' . $conn->error);
+                    $error_msg = 'The assessment could not be saved. Please try again.';
+                } else {
+                    $score_json = json_encode($scores);
+                    $demographic_json = json_encode($demographics, JSON_UNESCAPED_UNICODE);
+                    $clinician_id = (int)($_SESSION['user_id'] ?? 0);
+                    $stmt->bind_param('iiisisss', $form_patient_id, $session_number, $clinician_id, $form_date, $total, $score_json, $form_notes, $demographic_json);
+                    if ($stmt->execute()) {
+                        $saved_record_id = (int) $stmt->insert_id;
+                        $_SESSION['ymrs_saved_score'] = $total;
+                        $_SESSION['ymrs_csrf_token'] = bin2hex(random_bytes(32));
+                        $stmt->close();
+                        header('Location: ymrs-assessment-score.php?id=' . $saved_record_id);
+                        exit;
+                    }
+                    $error_msg = 'The assessment could not be saved. Please try again.';
+                }
             }
-            $error_msg = 'The assessment could not be saved. Please try again.';
         }
     }
 }
@@ -174,7 +214,7 @@ require 'layout/base.php';
 
     .ymrs-header h1 {
         margin: 0;
-        font-size: 22px;
+        font-size: clamp(19px, 2.5vw, 22px);
         font-weight: 800;
         letter-spacing: -0.01em;
         color: var(--ymrs-text);
@@ -283,6 +323,7 @@ require 'layout/base.php';
         justify-content: space-between;
         align-items: center;
         gap: 12px;
+        flex-wrap: wrap;
     }
 
     .ymrs-section-head h2 {
@@ -318,6 +359,93 @@ require 'layout/base.php';
     .ymrs-section-body .form-select:focus {
         border-color: var(--ymrs-primary);
         box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
+    }
+
+    /* Enterprise Session Number Control */
+    .ymrs-session-box {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        min-height: 41px;
+        padding: 4px 10px 4px 12px;
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        transition: all 0.2s ease;
+    }
+
+    .ymrs-session-box.is-ready {
+        background: #f0fdfa;
+        border-color: #99f6e4;
+    }
+
+    .ymrs-session-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+    }
+
+    .ymrs-session-hash {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 22px;
+        height: 22px;
+        border-radius: 6px;
+        background: #e2e8f0;
+        color: #475569;
+        font-size: 11px;
+        font-weight: 800;
+        flex-shrink: 0;
+    }
+
+    .ymrs-session-box.is-ready .ymrs-session-hash {
+        background: var(--ymrs-primary);
+        color: #fff;
+    }
+
+    .ymrs-session-val {
+        font-size: 13.5px;
+        font-weight: 700;
+        color: #64748b;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .ymrs-session-box.is-ready .ymrs-session-val {
+        color: #0f172a;
+    }
+
+    .ymrs-session-tag {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 800;
+        letter-spacing: 0.03em;
+        text-transform: uppercase;
+        white-space: nowrap;
+        flex-shrink: 0;
+    }
+
+    .ymrs-session-tag.is-idle {
+        background: #e2e8f0;
+        color: #64748b;
+    }
+
+    .ymrs-session-tag.is-baseline {
+        background: #dcfce7;
+        color: #166534;
+    }
+
+    .ymrs-session-tag.is-followup {
+        background: #e0f2fe;
+        color: #0369a1;
     }
 
     /* Progress Bar */
@@ -360,12 +488,14 @@ require 'layout/base.php';
         align-items: center;
         gap: 12px;
         margin-bottom: 14px;
+        flex-wrap: wrap;
     }
 
     .ymrs-item-title-wrap {
         display: flex;
         align-items: center;
         gap: 10px;
+        min-width: 0;
     }
 
     .ymrs-item-num {
@@ -546,6 +676,7 @@ require 'layout/base.php';
         border-radius: 8px;
         font-size: 14px;
         font-weight: 800;
+        white-space: nowrap;
     }
 
     .ymrs-footer-meta {
@@ -568,6 +699,7 @@ require 'layout/base.php';
         border-radius: 8px;
         cursor: pointer;
         transition: all 0.15s ease;
+        white-space: nowrap;
     }
 
     .ymrs-save-btn:hover {
@@ -591,7 +723,7 @@ require 'layout/base.php';
         font-size: 13.5px;
         font-weight: 600;
         box-shadow: 0 10px 25px rgba(15, 23, 42, 0.2);
-        max-width: 420px;
+        max-width: calc(100vw - 32px);
     }
 
     .ymrs-toast.success { background: #0f766e; }
@@ -611,32 +743,78 @@ require 'layout/base.php';
         color: #fff;
     }
 
-    @media (max-width: 900px) {
+    /* Tablet Responsive (<= 991px) */
+    @media (max-width: 991px) {
         .ymrs-header {
             flex-direction: column;
             align-items: stretch;
+            padding: 18px 20px;
         }
         .ymrs-score-widget {
             justify-content: space-between;
+            width: 100%;
+        }
+        .ymrs-section-body {
+            padding: 16px 18px;
         }
     }
 
+    /* Mobile Responsive (<= 767px) */
     @media (max-width: 767px) {
+        .ymrs-page {
+            padding: 14px 10px 28px;
+        }
+        .ymrs-header {
+            padding: 16px;
+            border-radius: 12px;
+        }
+        .ymrs-score-widget {
+            flex-direction: row;
+            padding: 10px 14px;
+            gap: 12px;
+        }
+        .ymrs-score-metric {
+            padding-right: 12px;
+        }
+        .ymrs-score-line strong {
+            font-size: 24px;
+        }
+        .ymrs-section {
+            border-radius: 12px;
+        }
+        .ymrs-section-head {
+            padding: 11px 14px;
+        }
+        .ymrs-section-body {
+            padding: 14px;
+        }
         .ymrs-options {
             grid-template-columns: 1fr;
         }
-        .ymrs-page {
-            padding: 16px 12px 32px;
-        }
         .ymrs-row {
-            padding: 16px;
+            padding: 14px;
+        }
+        .ymrs-item-title {
+            font-size: 14px;
         }
         .ymrs-sticky-footer {
+            bottom: 8px;
+            padding: 12px 14px;
             flex-direction: column;
             align-items: stretch;
+            gap: 10px;
+        }
+        .ymrs-footer-left {
+            justify-content: space-between;
         }
         .ymrs-save-btn {
             width: 100%;
+            text-align: center;
+        }
+        .ymrs-toast {
+            right: 12px;
+            left: 12px;
+            top: 12px;
         }
     }
 </style>
@@ -688,10 +866,11 @@ require 'layout/base.php';
                 <h2>Patient &amp; Assessment Details</h2>
             </div>
             <div class="ymrs-section-body">
-                <div class="row g-3 mb-2">
-                    <div class="col-md-4">
+                <!-- Top Row: Responsive across Desktop (lg), Tablet (sm/md), Mobile (12) -->
+                <div class="row g-3 mb-3">
+                    <div class="col-12 col-sm-6 col-lg-4">
                         <label class="form-label" for="ymrs_patient_id">Patient *</label>
-                        <select name="patient_id" id="ymrs_patient_id" class="form-select" required>
+                        <select name="patient_id" id="ymrs_patient_id" class="form-select" data-placeholder="-- Search & Select Patient --" required>
                             <option value="">-- Select Patient --</option>
                             <?php foreach ($patients as $p):
                                 $name = trim(($p['first_name'] ?? '') . ' ' . ($p['last_name'] ?? '')) ?: ($p['email'] ?? 'Patient');
@@ -702,20 +881,48 @@ require 'layout/base.php';
                             <?php endforeach; ?>
                         </select>
                     </div>
-                    <div class="col-md-3">
+                    <div class="col-12 col-sm-6 col-lg-4">
                         <label class="form-label" for="ymrs_assessment_date">Assessment Date *</label>
                         <input type="date" name="assessment_date" id="ymrs_assessment_date" class="form-control" value="<?php echo ymrs_escape($form_date); ?>" required>
                     </div>
-                    <div class="col-md-5">
+                    
+                    <div class="col-12 col-sm-6 col-lg-4">
                         <label class="form-label" for="ymrs_clinician">Clinician</label>
                         <input type="text" id="ymrs_clinician" class="form-control bg-light" value="<?php echo ymrs_escape($clinician_name); ?>" readonly>
                     </div>
+
+                    <div class="col-12 col-sm-6 col-lg-4">
+                        <label class="form-label" for="ymrs_session_number">Session Number</label>
+                        <input
+                            type="hidden"
+                            name="demographics[session_number]"
+                            id="ymrs_session_number"
+                            value="<?php echo $session_number_preview !== '' ? ymrs_escape($session_number_preview) : ''; ?>"
+                        >
+                        <div class="ymrs-session-box<?php echo $session_number_preview !== '' ? ' is-ready' : ''; ?>" id="ymrsSessionBox" aria-live="polite">
+                            <div class="ymrs-session-left">
+                                <span class="ymrs-session-hash">#</span>
+                                <span class="ymrs-session-val" id="ymrsSessionVal">
+                                    <?php echo $session_number_preview !== '' ? 'Session ' . str_pad((string)$session_number_preview, 2, '0', STR_PAD_LEFT) : 'Select a patient'; ?>
+                                </span>
+                            </div>
+                            <span class="ymrs-session-tag <?php echo $session_number_preview === '' ? 'is-idle' : ((int)$session_number_preview === 1 ? 'is-baseline' : 'is-followup'); ?>" id="ymrsSessionTag">
+                                <?php echo $session_number_preview === '' ? 'Auto' : ((int)$session_number_preview === 1 ? 'Baseline' : 'Follow-up'); ?>
+                            </span>
+                        </div>
+                    </div>
                 </div>
-                <?php
-                $demographics['date'] = $demographics['date'] ?: $form_date;
-                $demographics['filled_by'] = $demographics['filled_by'] ?: $clinician_name;
-                echo assessment_demographics_html('demographics', $demographics, ['hide_fields' => ['date', 'client_name']]);
-                ?>
+
+                <!-- Demographic Details Box -->
+                <div id="ymrsDemographicsWrap">
+                    <?php
+                    $demographics['date'] = $demographics['date'] ?: $form_date;
+                    $demographics['filled_by'] = $demographics['filled_by'] ?: $clinician_name;
+                    echo assessment_demographics_html('demographics', $demographics, ['hide_fields' => ['date', 'client_name']]);
+                    ?>
+                </div>
+
+                
             </div>
         </section>
 
@@ -807,7 +1014,50 @@ require 'layout/base.php';
 <script>
     (function() {
         var fields = <?php echo json_encode(array_keys($ymrs_items)); ?>;
+        var nextSessionMap = <?php echo json_encode($patient_next_sessions); ?>;
         var totalItems = fields.length;
+
+
+        // Patient select hone par uska particular next session number + status badge show karein
+        var patientSelect = document.getElementById('ymrs_patient_id');
+        var sessionInput = document.getElementById('ymrs_session_number');
+        var sessionBox = document.getElementById('ymrsSessionBox');
+        var sessionVal = document.getElementById('ymrsSessionVal');
+        var sessionTag = document.getElementById('ymrsSessionTag');
+
+        function updateSessionPreview() {
+            if (!patientSelect || !sessionInput || !sessionBox || !sessionVal || !sessionTag) return;
+            var pid = patientSelect.value;
+
+            if (!pid) {
+                sessionInput.value = '';
+                sessionVal.textContent = 'Select a patient';
+                sessionBox.classList.remove('is-ready');
+                sessionTag.textContent = 'Auto';
+                sessionTag.className = 'ymrs-session-tag is-idle';
+                return;
+            }
+
+            var nextNum = nextSessionMap[pid] ? Number(nextSessionMap[pid]) : 1;
+            var padded = nextNum < 10 ? '0' + nextNum : String(nextNum);
+
+            sessionInput.value = String(nextNum);
+            sessionVal.textContent = 'Session ' + padded;
+            sessionBox.classList.add('is-ready');
+
+            if (nextNum === 1) {
+                sessionTag.textContent = 'Baseline';
+                sessionTag.className = 'ymrs-session-tag is-baseline';
+            } else {
+                sessionTag.textContent = 'Follow-up';
+                sessionTag.className = 'ymrs-session-tag is-followup';
+            }
+        }
+
+        if (patientSelect) {
+            patientSelect.addEventListener('change', updateSessionPreview);
+            updateSessionPreview();
+        }
 
         function getSeverity(total) {
             if (total >= 26) return { label: 'Severe Mania', cls: 'severe' };

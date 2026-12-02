@@ -2,6 +2,7 @@
 if (session_status() === PHP_SESSION_NONE) session_start();
 require 'config.php';
 require 'assessment-demographics.php';
+require_once 'assessment-session.php';
 
 if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
@@ -31,14 +32,18 @@ function bai_item_status_meta($score)
 $page_title = 'BAI Score Report - Vimhans Academic';
 $record = null;
 $load_error = '';
+$session_schema_ready = assessment_session_ensure_schema($conn, 'assessment_responses');
 $response_id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
 
 if ($response_id === false || $response_id < 1) {
     http_response_code(400);
     $load_error = 'The assessment link is invalid.';
+} elseif (!$session_schema_ready) {
+    http_response_code(500);
+    $load_error = 'Assessment session number could not be loaded.';
 } else {
     $stmt = $conn->prepare(
-        'SELECT ar.id, ar.assessment_date, ar.total_score, ar.status_text, ar.responses_data, ar.demographic_data,
+        'SELECT ar.id, ar.session_number, ar.assessment_date, ar.total_score, ar.status_text, ar.responses_data, ar.demographic_data,
                 TRIM(CONCAT(COALESCE(p.first_name, ""), " ", COALESCE(NULLIF(p.last_name, "."), ""))) AS patient_name
          FROM assessment_responses ar
          INNER JOIN assigned_assessments aa ON aa.id = ar.assignment_id AND aa.assessment_id = 2
@@ -115,6 +120,7 @@ if ($record) {
     // Exact 2-Column Header Order (Client Name first from dropdown, followed by exact sequence)
     $demographics = [
         'Client Name'             => $patient_name,
+        'Session Number'          => (int) ($record['session_number'] ?? 0) > 0 ? (int) $record['session_number'] : '—',
         'Date'                    => $formatted_date,
         'UHID'                    => $get_demo(['uhid']),
         'Age / Gender'            => $age_gender_combined,

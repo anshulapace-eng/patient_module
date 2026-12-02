@@ -22,7 +22,7 @@ unset($_SESSION['ace_iii_saved']);
 if (!$ace_iii_schema_ready) {
     $load_error = 'Assessment records are unavailable. Please contact the system administrator.';
 } else {
-    $query = "SELECT a.id, a.patient_id, a.assessment_date, a.total_score,
+    $query = "SELECT a.id, a.patient_id, a.assessment_date, a.session_number, a.total_score,
                 a.attention_score, a.memory_score, a.fluency_score, a.language_score,
                 a.visuospatial_score, a.status,
                 TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(NULLIF(u.last_name, '.'), ''))) AS patient_name,
@@ -529,6 +529,7 @@ require 'layout/base.php';
                                 </td>
                                 <td class="ace-patient-name">
                                     <?php echo ace_iii_records_escape(trim($record['patient_name']) ?: 'Unknown patient'); ?>
+                                    <br><small>Session #: <?php echo (int) ($record['session_number'] ?? 0) > 0 ? (int) $record['session_number'] : '—'; ?></small>
                                 </td>
                                 <td class="ace-domain-num"><?php echo (int) $record['attention_score']; ?></td>
                                 <td class="ace-domain-num"><?php echo (int) $record['memory_score']; ?></td>

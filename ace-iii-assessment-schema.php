@@ -1,4 +1,6 @@
 <?php
+require_once 'assessment-session.php';
+
 $ace_iii_schema_ready = $conn->query(
     "CREATE TABLE IF NOT EXISTS ace_iii_assessments (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -39,6 +41,8 @@ if ($ace_iii_schema_ready) {
     if ($demographic_check) {
         $demographic_check->free();
     }
+
+    $ace_iii_schema_ready = assessment_session_ensure_schema($conn, 'ace_iii_assessments');
 }
 
 if (!$ace_iii_schema_ready) {

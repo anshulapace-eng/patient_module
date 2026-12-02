@@ -5,6 +5,7 @@ if (session_status() === PHP_SESSION_NONE) {
 ob_start();
 
 include 'config.php';
+require_once 'assessment-session.php';
 if (file_exists('assessment-demographics.php')) {
     require_once 'assessment-demographics.php';
 }
@@ -36,12 +37,18 @@ $assignment_id = isset($_GET['assignment_id']) ? (int) $_GET['assignment_id'] : 
 
 $record = null;
 $load_error = '';
+$session_schema_ready = $patient_id > 0 && isset($conn)
+    ? assessment_session_ensure_schema($conn, 'assessment_responses')
+    : false;
 
 if ($patient_id <= 0) {
     http_response_code(400);
     $load_error = 'Invalid Patient ID.';
+} elseif (!$session_schema_ready) {
+    http_response_code(500);
+    $load_error = 'Assessment session number could not be loaded.';
 } elseif (isset($conn)) {
-    $sql = "SELECT ar.id, ar.user_name, ar.assessment_date, ar.total_score, ar.status_text,
+    $sql = "SELECT ar.id, ar.session_number, ar.user_name, ar.assessment_date, ar.total_score, ar.status_text,
                    ar.responses_data, ar.demographic_data, aa.assessment_id AS db_assessment_id,
                    TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(NULLIF(u.last_name, '.'), ''))) AS patient_name
             FROM assessment_responses ar
@@ -141,6 +148,7 @@ if ($record) {
 
     $demographics = [
         'Client Name'             => $patient_name,
+        'Session Number'          => (int) ($record['session_number'] ?? 0) > 0 ? (int) $record['session_number'] : '—',
         'Date'                    => $formatted_date,
         'UHID'                    => $get_demo(['uhid']),
         'Age / Gender'            => $age_gender_combined,
