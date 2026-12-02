@@ -1,5 +1,5 @@
 <?php
-$mysqli = new mysqli("localhost", "root", "", "vim_academic");
+$mysqli = new mysqli("localhost", "vim1_acadmic", "iJHfsKMzafP84MD2", "vim_acadmic");
 
 
 
