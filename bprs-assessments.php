@@ -8,7 +8,19 @@ require 'config.php';
 require 'assessment-demographics.php';
 require 'assessment-session.php';
 
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
+// URL patient_id & LMS lock detection
+$url_patient_raw = $_GET['patient_id'] ?? ($_POST['url_patient_id'] ?? 0);
+$url_patient_id = filter_var($url_patient_raw, FILTER_VALIDATE_INT);
+$url_patient_id = ($url_patient_id === false || $url_patient_id < 1) ? 0 : (int) $url_patient_id;
+$is_patient_locked = $url_patient_id > 0;
+
+$session_role = (int) ($_SESSION['role'] ?? 0);
+$is_authorized = isset($_SESSION['user_login']) && (
+    $session_role === 1 ||
+    ($is_patient_locked && $session_role === 2)
+);
+
+if (!$is_authorized) {
     header('Location: login.php');
     exit;
 }
@@ -121,11 +133,29 @@ $success_msg = '';
 $error_msg = '';
 $score_errors = [];
 $submitted_scores = is_array($_POST['scores'] ?? null) ? $_POST['scores'] : [];
-$form_patient_input = $_POST['patient_id'] ?? '';
+
+$assignment_id = filter_var($_POST['assignment_id'] ?? ($_GET['assignment_id'] ?? 0), FILTER_VALIDATE_INT);
+$assignment_id = ($assignment_id === false || $assignment_id < 1) ? 0 : (int) $assignment_id;
+$lms_course_id = filter_var($_POST['course_id'] ?? ($_GET['course_id'] ?? 0), FILTER_VALIDATE_INT);
+$lms_course_id = ($lms_course_id === false || $lms_course_id < 1) ? 0 : (int) $lms_course_id;
+$lms_lesson_id = filter_var($_POST['lesson_id'] ?? ($_GET['lesson_id'] ?? 0), FILTER_VALIDATE_INT);
+$lms_lesson_id = ($lms_lesson_id === false || $lms_lesson_id < 1) ? 0 : (int) $lms_lesson_id;
+
+// Capture return URL (where the form was opened from)
+$return_url = trim((string) ($_POST['return_url'] ?? ($_GET['return_url'] ?? '')));
+if ($return_url === '' && !empty($_SERVER['HTTP_REFERER'])) {
+    $referer = (string) $_SERVER['HTTP_REFERER'];
+    if (stripos($referer, 'bprs-assessments.php') === false) {
+        $return_url = $referer;
+    }
+}
+
+$form_patient_input = $is_patient_locked ? $url_patient_id : ($_POST['patient_id'] ?? '');
 $form_patient_id = is_string($form_patient_input) || is_int($form_patient_input)
     ? filter_var($form_patient_input, FILTER_VALIDATE_INT)
     : false;
-$form_patient_id = $form_patient_id === false ? 0 : (int) $form_patient_id;
+$form_patient_id = ($form_patient_id === false || $form_patient_id < 1) ? 0 : (int) $form_patient_id;
+
 $form_date_input = $_POST['assessment_date'] ?? date('Y-m-d');
 $form_date = is_string($form_date_input) ? $form_date_input : date('Y-m-d');
 $form_notes_input = $_POST['clinical_notes'] ?? '';
@@ -136,6 +166,15 @@ $demographics['date'] = $demographics['date'] ?: $form_date;
 
 if (!isset($_SESSION['bprs_csrf_token'])) {
     $_SESSION['bprs_csrf_token'] = bin2hex(random_bytes(32));
+}
+
+// Check if showing LMS submission confirmation view
+$show_submitted_view = false;
+$submitted_info = null;
+if (isset($_GET['submitted']) && $_GET['submitted'] === '1' && !empty($_SESSION['bprs_lms_submitted'])) {
+    $show_submitted_view = true;
+    $submitted_info = $_SESSION['bprs_lms_submitted'];
+    unset($_SESSION['bprs_lms_submitted']);
 }
 
 $schema_sql = "CREATE TABLE IF NOT EXISTS bprs_assessments (
@@ -174,9 +213,18 @@ if ($schema_ready) {
         $error_msg = 'The patient list could not be loaded. Please contact the system administrator.';
     }
 
-    $demographic_column = $conn->query("SHOW COLUMNS FROM bprs_assessments LIKE 'demographic_data'");
-    if ($demographic_column && $demographic_column->num_rows === 0) {
-        $conn->query("ALTER TABLE bprs_assessments ADD COLUMN demographic_data LONGTEXT NULL AFTER clinical_notes");
+    $bprs_extra_columns = [
+        'demographic_data' => "ALTER TABLE bprs_assessments ADD COLUMN demographic_data LONGTEXT NULL AFTER clinical_notes",
+        'assignment_id'    => "ALTER TABLE bprs_assessments ADD COLUMN assignment_id INT NULL AFTER demographic_data",
+        'course_id'        => "ALTER TABLE bprs_assessments ADD COLUMN course_id INT NULL AFTER assignment_id",
+        'lesson_id'        => "ALTER TABLE bprs_assessments ADD COLUMN lesson_id INT NULL AFTER course_id",
+        'filled_by_type'   => "ALTER TABLE bprs_assessments ADD COLUMN filled_by_type VARCHAR(20) NOT NULL DEFAULT 'clinician' AFTER lesson_id",
+    ];
+    foreach ($bprs_extra_columns as $col_name => $alter_sql) {
+        $col_check = $conn->query("SHOW COLUMNS FROM bprs_assessments LIKE '" . $conn->real_escape_string($col_name) . "'");
+        if ($col_check && $col_check->num_rows === 0) {
+            $conn->query($alter_sql);
+        }
     }
 }
 $session_number_preview = $schema_ready
@@ -194,7 +242,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_bprs']) && $sc
     if (!is_string($posted_token) || !hash_equals($_SESSION['bprs_csrf_token'], $posted_token)) {
         $error_msg = 'Your form session expired. Reload the page and submit the assessment again.';
     } else {
-        $patient_input = $_POST['patient_id'] ?? null;
+        $patient_input = $is_patient_locked ? $url_patient_id : ($_POST['patient_id'] ?? null);
         $patient_id = is_string($patient_input) || is_int($patient_input)
             ? filter_var($patient_input, FILTER_VALIDATE_INT)
             : false;
@@ -267,44 +315,77 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_bprs']) && $sc
             $demographics['date'] = $demographics['date'] ?: $form_date;
             $demographics['filled_by'] = $demographics['filled_by'] ?: $clinician_name;
             $score_data = json_encode($scores);
-            $clinician_id = (int) $_SESSION['user_id'];
-            $demographic_json = json_encode($demographics, JSON_UNESCAPED_UNICODE);
+            $clinician_id = (int) ($_SESSION['user_id'] ?? 0);
+            $demographic_json = $is_patient_locked ? null : json_encode($demographics, JSON_UNESCAPED_UNICODE);
+            $assignment_id_db = $assignment_id > 0 ? $assignment_id : null;
+            $lms_course_id_db = $lms_course_id > 0 ? $lms_course_id : null;
+            $lms_lesson_id_db = $lms_lesson_id > 0 ? $lms_lesson_id : null;
+            $filled_by_type = ($session_role === 2) ? 'patient' : 'clinician';
             $session_number = assessment_session_next_number($conn, 'bprs_assessments', $patient_id);
+
             if ($session_number === false) {
                 $error_msg = 'The session number could not be generated. Please try again.';
             } else {
-            $insert_stmt = $conn->prepare(
-                'INSERT INTO bprs_assessments
-                    (patient_id, session_number, clinician_id, assessment_date, total_score, score_data, clinical_notes, demographic_data)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-            );
-            if (!$insert_stmt) {
-                error_log('BPRS insert prepare failed: ' . $conn->error);
-                $error_msg = 'The assessment could not be saved. Please try again.';
-            } else {
-                $insert_stmt->bind_param(
-                    'iiisisss',
-                    $patient_id,
-                    $session_number,
-                    $clinician_id,
-                    $assessment_date,
-                    $total_score,
-                    $score_data,
-                    $clinical_notes,
-                    $demographic_json
+                $insert_stmt = $conn->prepare(
+                    'INSERT INTO bprs_assessments
+                        (patient_id, session_number, clinician_id, assessment_date, total_score, score_data,
+                         clinical_notes, demographic_data, assignment_id, course_id, lesson_id, filled_by_type)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
                 );
-                if ($insert_stmt->execute()) {
-                    $saved_record_id = (int) $insert_stmt->insert_id;
+                if (!$insert_stmt) {
+                    error_log('BPRS insert prepare failed: ' . $conn->error);
+                    $error_msg = 'The assessment could not be saved. Please try again.';
+                } else {
+                    $insert_stmt->bind_param(
+                        'iiisisssiiis',
+                        $patient_id,
+                        $session_number,
+                        $clinician_id,
+                        $assessment_date,
+                        $total_score,
+                        $score_data,
+                        $clinical_notes,
+                        $demographic_json,
+                        $assignment_id_db,
+                        $lms_course_id_db,
+                        $lms_lesson_id_db,
+                        $filled_by_type
+                    );
+                    if ($insert_stmt->execute()) {
+                        $saved_record_id = (int) $insert_stmt->insert_id;
+                        $insert_stmt->close();
+                        $_SESSION['bprs_saved_score'] = $total_score;
+                        $_SESSION['bprs_csrf_token'] = bin2hex(random_bytes(32));
+
+                        if ($is_patient_locked) {
+                            if ($lms_lesson_id > 0) {
+                                $prog_stmt = $conn->prepare(
+                                    'UPDATE patient_progress
+                                     SET status = 2, watch_percentage = 100, completed_at = NOW()
+                                     WHERE patient_id = ? AND lesson_id = ?'
+                                );
+                                if ($prog_stmt) {
+                                    $prog_stmt->bind_param('ii', $patient_id, $lms_lesson_id);
+                                    $prog_stmt->execute();
+                                    $prog_stmt->close();
+                                }
+                            }
+                            $_SESSION['bprs_lms_submitted'] = [
+                                'return_url' => $return_url,
+                                'assessment_date' => $assessment_date,
+                                'session_number' => $session_number,
+                            ];
+                            header('Location: bprs-assessments.php?submitted=1&patient_id=' . $patient_id);
+                            exit;
+                        }
+
+                        header('Location: bprs-assessment-score.php?id=' . $saved_record_id);
+                        exit;
+                    }
+                    error_log('BPRS insert failed: ' . $insert_stmt->error);
                     $insert_stmt->close();
-                    $_SESSION['bprs_saved_score'] = $total_score;
-                    $_SESSION['bprs_csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: bprs-assessment-score.php?id=' . $saved_record_id);
-                    exit;
+                    $error_msg = 'The assessment could not be saved. Please try again.';
                 }
-                error_log('BPRS insert failed: ' . $insert_stmt->error);
-                $insert_stmt->close();
-                $error_msg = 'The assessment could not be saved. Please try again.';
-            }
             }
         }
     }
@@ -334,8 +415,52 @@ require 'layout/base.php';
         --text-muted: #64748b;
     }
     .bprs-page { max-width: 1440px; margin: 0 auto; padding: 28px 20px 42px; }
-    
-    /* Header Card Matching Screenshot */
+
+    /* Locked Field Styling (Not-Allowed Cursor) */
+    .is-locked-field,
+    .is-locked-field *,
+    .is-locked-field:disabled,
+    .is-locked-field + .select2-container,
+    .is-locked-field + .select2-container .select2-selection,
+    .is-locked-field + .select2-container .select2-selection__rendered {
+        cursor: not-allowed !important;
+        user-select: none;
+    }
+    .is-locked-field:not(.session-lock-wrap),
+    .is-locked-field:disabled {
+        background-color: #f1f5f9 !important;
+        color: #475569 !important;
+        opacity: 0.9;
+    }
+
+    /* Submitted Confirmation Card */
+    .bprs-submitted-card {
+        max-width: 620px;
+        margin: 48px auto;
+        background: #fff;
+        border: 1px solid var(--border-color);
+        border-top: 4px solid var(--teal-primary);
+        border-radius: 16px;
+        padding: 40px 32px;
+        text-align: center;
+        box-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.06);
+    }
+    .bprs-submitted-icon {
+        width: 72px;
+        height: 72px;
+        margin: 0 auto 20px;
+        border-radius: 50%;
+        background: #dcfce7;
+        color: #15803d;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 34px;
+    }
+    .bprs-submitted-card h2 { margin: 0 0 10px; font-size: 22px; font-weight: 800; color: var(--text-main); }
+    .bprs-submitted-card p { margin: 0 0 26px; color: var(--text-muted); font-size: 14px; line-height: 1.6; }
+
+    /* Header Card */
     .bprs-header-card { position: sticky; top: 72px; z-index: 25; display: flex; justify-content: space-between; align-items: center; gap: 20px; margin-bottom: 24px; padding: 20px 24px; border-radius: 12px; background: #fff; border: 1px solid var(--border-color); box-shadow: 0 2px 8px rgba(0,0,0,.03); }
     .bprs-header-card h1 { margin: 0 0 4px; color: var(--teal-primary); font-size: 20px; font-weight: 800; }
     .bprs-header-card p { margin: 0; color: var(--text-muted); font-size: 12px; }
@@ -371,19 +496,19 @@ require 'layout/base.php';
     /* Unified Questions Card container */
     .unified-questions-card { border: 1px solid var(--border-color); border-radius: 12px; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.02); overflow: hidden; margin-bottom: 24px; }
     .unified-questions-header { padding: 16px 20px; border-bottom: 1px solid var(--border-color); background: #f8fafc; color: var(--text-main); font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: .03em; }
-    
+
     /* Individual Question Row inside Unified Card */
     .symptom-row { padding: 20px; border-bottom: 1px solid var(--border-color); transition: background .15s ease; }
     .symptom-row:last-child { border-bottom: none; }
     .symptom-row.rated-active { background: var(--teal-light); }
     .symptom-row.has-score-error { background: #fef2f2; border-left: 4px solid #dc3545; }
-    
+
     .symptom-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: var(--text-main); font-size: 13px; font-weight: 800; }
     .symptom-title-text { line-height: 1.4; }
     .selected-score-pill { flex: 0 0 auto; padding: 3px 8px; border-radius: 6px; background: #e2e8f0; color: var(--text-main); font-size: 10px; font-weight: 800; white-space: nowrap; }
     .symptom-row.rated-active .selected-score-pill { background: #ccfbf1; color: var(--teal-primary); }
     .symptom-desc { margin-bottom: 12px; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
-    
+
     /* Exactly 4 Options per Row */
     .checkbox-scale-group { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 8px; border: 1px solid var(--border-color); border-radius: 8px; background: #f8fafc; }
     .score-checkbox-item { position: relative; display: flex; min-width: 0; min-height: 36px; align-items: center; padding: 5px 8px; border: 1px solid var(--border-color); border-radius: 6px; background: #fff; cursor: pointer; user-select: none; transition: background .15s ease, border-color .15s ease; }
@@ -393,7 +518,7 @@ require 'layout/base.php';
     .score-checkbox-item .score-text { overflow: hidden; color: var(--text-muted); font-size: 11px; line-height: 1.15; text-overflow: ellipsis; white-space: nowrap; }
     .score-checkbox-item.active-check { border-color: var(--teal-primary); background: #ccfbf1; box-shadow: 0 0 0 1px var(--teal-primary); }
     .score-checkbox-item.active-check .score-num, .score-checkbox-item.active-check .score-text { color: #134e4a; font-weight: 700; }
-    
+
     .score-question-error { display: none; margin: 6px 0 0; color: #dc3545; font-size: 11px; font-weight: 700; }
     .symptom-row.has-score-error .score-question-error { display: block; }
 
@@ -403,7 +528,7 @@ require 'layout/base.php';
     .total-score-number { min-width: 72px; padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--teal-light); color: var(--teal-primary); font-size: 24px; font-weight: 800; text-align: center; }
     .bprs-save-button { border-color: var(--teal-primary) !important; background: var(--teal-primary) !important; }
     .bprs-save-button:hover { border-color: var(--teal-hover) !important; background: var(--teal-hover) !important; }
-    
+
     .bprs-disclaimer { margin: 16px 0 0; padding: 0 4px; color: var(--text-muted); font-size: 11px; line-height: 1.5; }
 
     @media (max-width: 991.98px) { .checkbox-scale-group { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -412,6 +537,30 @@ require 'layout/base.php';
 
 <div class="container-fluid py-4 px-3 px-md-4">
     <div class="bprs-page">
+        <?php if ($show_submitted_view): ?>
+            <?php $back_href = !empty($submitted_info['return_url']) ? $submitted_info['return_url'] : ''; ?>
+            <div class="bprs-submitted-card">
+                <div class="bprs-submitted-icon">
+                    <i class="fa-solid fa-check"></i>
+                </div>
+                <h2>BPRS Assessment Submitted Successfully!</h2>
+                <p>
+                    Your BPRS assessment form has been recorded successfully.
+                    <?php if (!empty($submitted_info['session_number'])): ?>
+                        <br><strong>Session #<?php echo (int) $submitted_info['session_number']; ?></strong>
+                    <?php endif; ?>
+                </p>
+                <?php if ($back_href !== ''): ?>
+                    <a href="<?php echo bprs_escape($back_href); ?>" class="btn btn-primary bprs-save-button px-4 py-2 fw-bold">
+                        <i class="fa-solid fa-arrow-left me-1"></i> Back to Previous Page
+                    </a>
+                <?php else: ?>
+                    <button type="button" onclick="window.history.go(-2);" class="btn btn-primary bprs-save-button px-4 py-2 fw-bold">
+                        <i class="fa-solid fa-arrow-left me-1"></i> Back to Previous Page
+                    </button>
+                <?php endif; ?>
+            </div>
+        <?php else: ?>
         <?php if ($success_msg !== ''): ?>
             <div class="bprs-toast bprs-toast-success" role="status"><span class="bprs-toast-icon"><i class="fa-solid fa-check"></i></span><span class="bprs-toast-copy"><strong class="bprs-toast-title">Success!</strong><span class="bprs-toast-message"><?php echo bprs_escape($success_msg); ?></span></span></div>
         <?php endif; ?>
@@ -425,7 +574,14 @@ require 'layout/base.php';
                 <h1>Brief Psychiatric Rating Scale (BPRS)</h1>
                 <p>Select the rating that best describes the patient's condition for each item.</p>
             </div>
-            <div class="bprs-header-score"><small>Live Total</small><strong id="headerLiveScore">0</strong><span>/126</span></div>
+            <div class="d-flex align-items-center gap-3">
+                <?php if ($is_patient_locked && $return_url !== ''): ?>
+                    <a href="<?php echo bprs_escape($return_url); ?>" class="btn btn-outline-secondary btn-sm fw-bold">
+                        <i class="fa-solid fa-arrow-left me-1"></i> Back
+                    </a>
+                <?php endif; ?>
+                <div class="bprs-header-score"><small>Live Total</small><strong id="headerLiveScore">0</strong><span>/126</span></div>
+            </div>
         </div>
 
         <div class="bprs-scale-legend">
@@ -437,14 +593,32 @@ require 'layout/base.php';
             </div>
         </div>
 
-        <form action="bprs-assessments.php" method="post" id="bprsForm" novalidate>
+        <?php
+        $bprs_action_params = array_filter([
+            'patient_id' => $is_patient_locked ? $url_patient_id : null,
+            'assignment_id' => $assignment_id > 0 ? $assignment_id : null,
+            'course_id' => $lms_course_id > 0 ? $lms_course_id : null,
+            'lesson_id' => $lms_lesson_id > 0 ? $lms_lesson_id : null,
+        ]);
+        $bprs_form_action = 'bprs-assessments.php' . (!empty($bprs_action_params) ? '?' . http_build_query($bprs_action_params) : '');
+        ?>
+        <form action="<?php echo bprs_escape($bprs_form_action); ?>" method="post" id="bprsForm" novalidate>
             <input type="hidden" name="csrf_token" value="<?php echo bprs_escape($_SESSION['bprs_csrf_token']); ?>">
+            <?php if ($is_patient_locked): ?>
+                <input type="hidden" name="url_patient_id" value="<?php echo (int) $url_patient_id; ?>">
+                <input type="hidden" name="patient_id" value="<?php echo (int) $form_patient_id; ?>">
+                <input type="hidden" name="assessment_date" value="<?php echo bprs_escape($form_date); ?>">
+                <input type="hidden" name="assignment_id" value="<?php echo (int) $assignment_id; ?>">
+                <input type="hidden" name="course_id" value="<?php echo (int) $lms_course_id; ?>">
+                <input type="hidden" name="lesson_id" value="<?php echo (int) $lms_lesson_id; ?>">
+                <input type="hidden" name="return_url" value="<?php echo bprs_escape($return_url); ?>">
+            <?php endif; ?>
 
             <section class="patient-info-card" aria-label="Assessment details">
                 <div class="row g-3">
                     <div class="col-md-4">
                         <label class="form-label" for="patient_id">Client name <span class="text-danger">*</span></label>
-                        <select id="patient_id" name="patient_id" class="form-select" data-placeholder="-- Search & Select Patient --" required>
+                        <select id="patient_id" <?php echo $is_patient_locked ? 'disabled title="Patient is locked from link"' : 'name="patient_id"'; ?> class="form-select<?php echo $is_patient_locked ? ' is-locked-field' : ''; ?>" data-placeholder="-- Search & Select Patient --" required>
                             <option value="">Select a patient</option>
                             <?php foreach ($patients as $patient): ?>
                                 <?php $patient_name = trim(($patient['first_name'] ?? '') . ' ' . ($patient['last_name'] ?? '')) ?: ($patient['email'] ?? 'Patient'); ?>
@@ -454,19 +628,21 @@ require 'layout/base.php';
                     </div>
                     <div class="col-md-4">
                         <label class="form-label" for="assessment_date">Date <span class="text-danger">*</span></label>
-                        <input type="date" id="assessment_date" name="assessment_date" class="form-control" value="<?php echo bprs_escape($form_date); ?>" required>
+                        <input type="date" id="assessment_date" <?php echo $is_patient_locked ? 'disabled' : 'name="assessment_date"'; ?> class="form-control<?php echo $is_patient_locked ? ' is-locked-field' : ''; ?>" value="<?php echo bprs_escape($form_date); ?>" required>
                     </div>
                     <div class="col-md-4">
                         <label class="form-label" for="clinician_name">Clinician</label>
-                        <input type="text" id="clinician_name" class="form-control bg-light" value="<?php echo bprs_escape($clinician_name); ?>" readonly>
+                        <input type="text" id="clinician_name" class="form-control bg-light<?php echo $is_patient_locked ? ' is-locked-field' : ''; ?>" value="<?php echo bprs_escape($clinician_name); ?>" readonly <?php echo $is_patient_locked ? 'disabled' : ''; ?>>
                     </div>
-                    <div class="col-md-4">
+                    <div class="col-md-4<?php echo $is_patient_locked ? ' session-lock-wrap is-locked-field' : ''; ?>">
                         <?php echo assessment_session_field($session_number_preview, 'bprs_session_number'); ?>
                     </div>
                     <?php echo assessment_session_bind_patient_select('patient_id', 'bprs_session_number', $session_numbers_by_patient); ?>
                 </div>
 
-                <?php $demographics['date'] = $demographics['date'] ?: $form_date; $demographics['filled_by'] = $demographics['filled_by'] ?: $clinician_name; echo assessment_demographics_html('demographics', $demographics, ['hide_fields' => ['date', 'client_name']]); ?>
+                <?php if (!$is_patient_locked): ?>
+                    <?php $demographics['date'] = $demographics['date'] ?: $form_date; $demographics['filled_by'] = $demographics['filled_by'] ?: $clinician_name; echo assessment_demographics_html('demographics', $demographics, ['hide_fields' => ['date', 'client_name']]); ?>
+                <?php endif; ?>
             </section>
 
             <div class="unified-questions-card">
@@ -478,8 +654,9 @@ require 'layout/base.php';
                         <p class="symptom-desc"><?php echo bprs_escape($item['desc']); ?></p>
                         <div class="checkbox-scale-group" data-field="<?php echo bprs_escape($field); ?>">
                             <?php foreach ($rating_scale as $score_val => $score_text): ?>
-                                <label class="score-checkbox-item">
-                                    <input type="radio" name="scores[<?php echo bprs_escape($field); ?>]" value="<?php echo (int) $score_val; ?>" required>
+                                <?php $is_checked = isset($submitted_scores[$field]) && (string) $submitted_scores[$field] === (string) $score_val; ?>
+                                <label class="score-checkbox-item<?php echo $is_checked ? ' active-check' : ''; ?>">
+                                    <input type="radio" name="scores[<?php echo bprs_escape($field); ?>]" value="<?php echo (int) $score_val; ?>" <?php echo $is_checked ? 'checked' : ''; ?> required>
                                     <span class="score-num"><?php echo (int) $score_val; ?></span><span class="score-text"><?php echo bprs_escape($score_text); ?></span>
                                 </label>
                             <?php endforeach; ?>
@@ -499,9 +676,11 @@ require 'layout/base.php';
                 <button type="submit" name="submit_bprs" value="1" class="btn btn-primary bprs-save-button">Save BPRS Assessment</button>
             </div>
         </form>
+        <?php endif; ?>
     </div>
 </div>
 
+<?php if (!$show_submitted_view): ?>
 <script>
 (function () {
     const fields = <?php echo json_encode(array_values(array_column($bprs_items, 'field'))); ?>;
@@ -513,8 +692,15 @@ require 'layout/base.php';
             total += value;
             const badge = document.getElementById('badge_' + field);
             if (badge) badge.textContent = 'Score: ' + value;
-            const row = checked ? checked.closest('.symptom-row') : null;
-            if (row) row.classList.toggle('rated-active', !!checked);
+            const group = document.querySelector('.checkbox-scale-group[data-field="' + field + '"]');
+            if (group) {
+                group.querySelectorAll('.score-checkbox-item').forEach(function (lbl) {
+                    const inp = lbl.querySelector('input[type="radio"]');
+                    lbl.classList.toggle('active-check', !!(inp && inp.checked));
+                });
+                const row = group.closest('.symptom-row');
+                if (row) row.classList.toggle('rated-active', !!checked);
+            }
         });
         document.getElementById('headerLiveScore').textContent = total;
         document.getElementById('footerLiveScore').textContent = total;
@@ -523,5 +709,6 @@ require 'layout/base.php';
     updateTotal();
 })();
 </script>
+<?php endif; ?>
 
 <?php require 'layout/footer.php'; ?>

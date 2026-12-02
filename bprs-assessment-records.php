@@ -26,6 +26,19 @@ if (!isset($_SESSION['bprs_csrf_token'])) {
     $_SESSION['bprs_csrf_token'] = bin2hex(random_bytes(32));
 }
 
+// Ensure filled_by_type column exists before querying
+$has_filled_by_col = false;
+if ($session_schema_ready) {
+    $col_check = $conn->query("SHOW COLUMNS FROM bprs_assessments LIKE 'filled_by_type'");
+    if ($col_check && $col_check->num_rows > 0) {
+        $has_filled_by_col = true;
+    } else {
+        $has_filled_by_col = (bool) $conn->query(
+            "ALTER TABLE bprs_assessments ADD COLUMN filled_by_type VARCHAR(20) NOT NULL DEFAULT 'clinician'"
+        );
+    }
+}
+
 // Handle Delete Request
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_assessment'])) {
     $posted_token = $_POST['csrf_token'] ?? '';
@@ -62,8 +75,10 @@ function bprs_records_escape($value)
     return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 }
 
+$filled_by_select = $has_filled_by_col ? "b.filled_by_type," : "'clinician' AS filled_by_type,";
+
 $records_query = "SELECT b.id, b.patient_id, b.clinician_id, b.assessment_date, b.session_number, b.total_score,
-        b.score_data, b.clinical_notes,
+        b.score_data, b.clinical_notes, {$filled_by_select}
         TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(NULLIF(p.last_name, '.'), ''))) AS patient_name,
         TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(NULLIF(c.last_name, '.'), ''))) AS clinician_name
     FROM bprs_assessments b
@@ -104,6 +119,9 @@ require 'layout/base.php';
     .records-table td { color: #334155; }
     .records-client-name { color: #0f172a; font-weight: 700; }
     .records-score { display: inline-flex; min-width: 68px; justify-content: center; padding: 5px 9px; border-radius: 6px; background: #eef2ff; color: #4338ca; font-weight: 800; white-space: nowrap; }
+    .filled-by-badge { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+    .filled-by-patient { background: #dcfce7; color: #15803d; }
+    .filled-by-clinician { background: #e0e7ff; color: #3730a3; }
     .view-score-button { display: inline-flex; align-items: center; padding: 6px 10px; border: 1px solid #c7d2fe; border-radius: 7px; background: #fff; color: #4338ca; font-size: 12px; font-weight: 700; }
     .view-score-button:hover { background: #eef2ff; }
     .delete-score-button { padding: 6px 10px; border: 1px solid #fecaca; border-radius: 7px; background: #fff; color: #dc3545; font-size: 12px; font-weight: 700; }
@@ -159,13 +177,21 @@ require 'layout/base.php';
                 <div class="table-responsive records-table-wrap">
                     <table class="records-table custom-datatable">
                         <thead>
-                            <tr><th>Date</th><th>Client</th><th>BPRS total score</th><th>Doctor name</th><th class="no-sort">Action</th></tr>
+                            <tr>
+                                <th>Date</th>
+                                <th>Client</th>
+                                <th>BPRS total score</th>
+                                <th>Doctor name</th>
+                                <th>Filled By</th>
+                                <th class="no-sort">Action</th>
+                            </tr>
                         </thead>
                         <tbody>
                             <?php foreach ($records as $record): ?>
                                 <?php
                                 $client_name = trim($record['patient_name']) ?: 'Unknown client';
                                 $clinician = trim($record['clinician_name']) ?: 'Unknown doctor';
+                                $is_patient_filled = strtolower(trim((string) ($record['filled_by_type'] ?? 'clinician'))) === 'patient';
                                 ?>
                                 <tr>
                                     <td data-order="<?php echo bprs_records_escape($record['assessment_date']); ?>"><?php echo bprs_records_escape(date('d M Y', strtotime($record['assessment_date']))); ?></td>
@@ -175,6 +201,11 @@ require 'layout/base.php';
                                     </td>
                                     <td><span class="records-score">BPRS: <?php echo (int) $record['total_score']; ?> / 126</span></td>
                                     <td><?php echo bprs_records_escape($clinician); ?></td>
+                                    <td>
+                                        <span class="filled-by-badge <?php echo $is_patient_filled ? 'filled-by-patient' : 'filled-by-clinician'; ?>">
+                                            <?php echo $is_patient_filled ? 'Patient' : 'Clinician'; ?>
+                                        </span>
+                                    </td>
                                     <td>
                                         <div class="d-flex align-items-center gap-1">
                                             <a class="view-score-button text-decoration-none" href="bprs-assessment-score.php?id=<?php echo (int) $record['id']; ?>">

@@ -24,6 +24,19 @@ if (!isset($_SESSION['panss_csrf_token'])) {
     $_SESSION['panss_csrf_token'] = bin2hex(random_bytes(32));
 }
 
+// Ensure filled_by_type column exists before querying
+$has_filled_by_col = false;
+if ($panss_schema_ready) {
+    $col_check = $conn->query("SHOW COLUMNS FROM panss_assessments LIKE 'filled_by_type'");
+    if ($col_check && $col_check->num_rows > 0) {
+        $has_filled_by_col = true;
+    } else {
+        $has_filled_by_col = (bool) $conn->query(
+            "ALTER TABLE panss_assessments ADD COLUMN filled_by_type VARCHAR(20) NOT NULL DEFAULT 'clinician'"
+        );
+    }
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_assessment'])) {
     $posted_token = $_POST['csrf_token'] ?? '';
     $assessment_id = filter_var($_POST['assessment_id'] ?? null, FILTER_VALIDATE_INT);
@@ -73,9 +86,11 @@ function panss_records_escape($value)
     return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 }
 
+$filled_by_select = $has_filled_by_col ? "p.filled_by_type," : "'clinician' AS filled_by_type,";
+
 $records_query = "SELECT p.id, p.patient_id, p.clinician_id, p.assessment_date, p.session_number,
         p.positive_score, p.negative_score, p.general_score, p.composite_score,
-        p.score_data, p.clinical_notes,
+        p.score_data, p.clinical_notes, {$filled_by_select}
         TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(NULLIF(u.last_name, '.'), ''))) AS patient_name,
         TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(NULLIF(c.last_name, '.'), ''))) AS clinician_name
     FROM panss_assessments p
@@ -84,6 +99,7 @@ $records_query = "SELECT p.id, p.patient_id, p.clinician_id, p.assessment_date, 
         AND u.patient_id = " . PATIENT_SCOPE_ID . "
     LEFT JOIN users c ON c.id = p.clinician_id
     ORDER BY p.assessment_date DESC, p.id DESC";
+
 if (!$panss_schema_ready) {
     $load_error = 'Assessment records could not be loaded. Please contact the system administrator.';
 } else {
@@ -102,51 +118,318 @@ require 'layout/base.php';
 ?>
 
 <style>
-    .panss-records-page { max-width: 1440px; margin: 0 auto; padding: 28px 20px 42px; }
-    .panss-records-header { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; margin-bottom: 22px; }
-    .panss-records-header h1 { margin: 0 0 6px; color: #0f172a; font-size: 27px; font-weight: 800; }
-    .panss-records-header p { margin: 0; color: #64748b; font-size: 14px; }
-    .panss-records-action { display: inline-flex; align-items: center; gap: 8px; padding: 11px 15px; border-radius: 8px; background: #4f46e5; color: #fff; font-size: 13px; font-weight: 700; text-decoration: none; }
-    .panss-records-action:hover { background: #4338ca; color: #fff; }
-    .panss-records-panel { overflow: hidden; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff; box-shadow: 0 4px 14px rgba(15,23,42,.04); }
-    .panss-records-panel-heading { padding: 18px 20px; border-bottom: 1px solid #e2e8f0; }
-    .panss-records-panel-heading h2 { margin: 0; color: #0f172a; font-size: 16px; font-weight: 800; }
-    .panss-records-panel-heading p { margin: 5px 0 0; color: #64748b; font-size: 12px; }
-    .panss-records-table-wrap { padding: 4px 20px 18px; }
-    .panss-records-table { width: 100%; border-collapse: collapse; }
-    .panss-records-table th, .panss-records-table td { padding: 12px 10px; border-bottom: 1px solid #f1f5f9; text-align: left; vertical-align: middle; font-size: 12px; }
-    .panss-records-table th { background: #f8fafc; color: #64748b; font-size: 10px; letter-spacing: .04em; text-transform: uppercase; }
-    .panss-records-table td { color: #334155; }
-    .panss-records-client { color: #0f172a; font-weight: 700; }
-    .panss-score { display: inline-flex; justify-content: center; min-width: 48px; padding: 4px 7px; border-radius: 6px; background: #eef2ff; color: #4338ca; font-weight: 800; white-space: nowrap; }
-    .panss-view-button { display: inline-flex; align-items: center; padding: 6px 10px; border: 1px solid #c7d2fe; border-radius: 7px; background: #fff; color: #4338ca; font-size: 12px; font-weight: 700; }
-    .panss-view-button:hover { background: #eef2ff; }
-    .panss-delete-button { padding: 6px 10px; border: 1px solid #fecaca; border-radius: 7px; background: #fff; color: #dc3545; font-size: 12px; font-weight: 700; }
-    .panss-delete-button:hover { background: #fef2f2; }
-    .panss-toast { position: fixed; top: 14px; right: 16px; z-index: 1100; display: flex; width: min(360px, calc(100vw - 32px)); align-items: center; gap: 13px; overflow: hidden; padding: 12px 16px; border-radius: 6px; color: #fff; box-shadow: 0 4px 12px rgba(15,23,42,.2); opacity: 1; transform: translateY(0); transition: opacity .25s ease, transform .25s ease; }
+    :root {
+        --pr-primary: #0f766e;
+        --pr-primary-dark: #115e59;
+        --pr-primary-soft: #f0fdfa;
+        --pr-primary-border: #99f6e4;
+        --pr-border: #e2e8f0;
+        --pr-border-soft: #f1f5f9;
+        --pr-text: #0f172a;
+        --pr-muted: #64748b;
+        --pr-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.06), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+    }
+
+    .panss-records-page {
+        max-width: 1440px;
+        margin: 0 auto;
+        padding: 24px 18px 48px;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+
+    /* Header Card */
+    .panss-records-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 20px;
+        margin-bottom: 22px;
+        padding: 22px 26px;
+        background: #fff;
+        border: 1px solid var(--pr-border);
+        border-top: 4px solid var(--pr-primary);
+        border-radius: 14px;
+        box-shadow: var(--pr-shadow);
+    }
+
+    .panss-eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: var(--pr-primary-soft);
+        color: var(--pr-primary);
+        border: 1px solid var(--pr-primary-border);
+        font-size: 10.5px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.07em;
+        margin-bottom: 8px;
+    }
+
+    .panss-records-header h1 {
+        margin: 0 0 4px;
+        color: var(--pr-text);
+        font-size: 23px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+    }
+
+    .panss-records-header p {
+        margin: 0;
+        color: var(--pr-muted);
+        font-size: 13.5px;
+    }
+
+    .panss-records-action {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 16px;
+        border-radius: 10px;
+        background: var(--pr-primary);
+        color: #fff;
+        font-size: 13px;
+        font-weight: 600;
+        text-decoration: none;
+        box-shadow: 0 3px 10px rgba(15, 118, 110, 0.22);
+        transition: all 0.16s ease;
+        white-space: nowrap;
+    }
+
+    .panss-records-action:hover {
+        background: var(--pr-primary-dark);
+        color: #fff;
+        transform: translateY(-1px);
+    }
+
+    /* Main Panel */
+    .panss-records-panel {
+        overflow: hidden;
+        border: 1px solid var(--pr-border);
+        border-radius: 14px;
+        background: #fff;
+        box-shadow: var(--pr-shadow);
+    }
+
+    .panss-records-panel-heading {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        padding: 15px 22px;
+        background: linear-gradient(to right, #f8fafc, #f1f5f9);
+        border-bottom: 1px solid var(--pr-border);
+    }
+
+    .panss-records-panel-heading h2 {
+        margin: 0;
+        color: var(--pr-text);
+        font-size: 14px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+    }
+
+    .records-count-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 4px 12px;
+        border-radius: 999px;
+        background: var(--pr-primary-soft);
+        color: var(--pr-primary);
+        border: 1px solid var(--pr-primary-border);
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    /* Table Styling */
+    .panss-records-table-wrap {
+        padding: 14px 20px 20px;
+    }
+
+    .panss-records-table {
+        width: 100%;
+        border-collapse: separate;
+        border-spacing: 0;
+    }
+
+    .panss-records-table thead th {
+        background: #f8fafc;
+        color: #475569;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        padding: 12px 12px;
+        border-top: 1px solid var(--pr-border);
+        border-bottom: 1.5px solid var(--pr-border);
+        white-space: nowrap;
+    }
+
+    .panss-records-table tbody tr {
+        transition: background-color 0.15s ease;
+    }
+
+    .panss-records-table tbody tr:hover {
+        background-color: #f8fafc;
+    }
+
+    .panss-records-table tbody td {
+        padding: 13px 12px;
+        border-bottom: 1px solid var(--pr-border-soft);
+        color: #334155;
+        font-size: 13px;
+        font-weight: 400;
+        vertical-align: middle;
+    }
+
+    .panss-records-table tbody tr:last-child td {
+        border-bottom: 0;
+    }
+
+    .panss-date-cell,
+    .panss-clinician-cell {
+        font-weight: 400;
+        color: #334155;
+        white-space: nowrap;
+    }
+
+    .panss-records-client {
+        display: block;
+        color: var(--pr-text);
+        font-weight: 500;
+        font-size: 13px;
+        white-space: nowrap;
+    }
+
+    .panss-session-meta {
+        display: inline-block;
+        margin-top: 3px;
+        padding: 1px 6px;
+        border-radius: 4px;
+        background: #f1f5f9;
+        color: #64748b;
+        font-size: 11px;
+        font-weight: 500;
+        white-space: nowrap;
+    }
+
+    /* Color-Coded Score Badges (Lighter Weight) */
+    .panss-score {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 4px 9px;
+        border-radius: 6px;
+        font-size: 12px;
+        font-weight: 500;
+        white-space: nowrap;
+    }
+
+    .panss-score-p { background: #eef2ff; color: #4338ca; border: 1px solid #e0e7ff; }
+    .panss-score-n { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+    .panss-score-g { background: #f0fdfa; color: #0f766e; border: 1px solid #ccfbf1; }
+    .panss-score-comp-pos { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+    .panss-score-comp-neg { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+    .panss-score-comp-zero { background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0; }
+
+    /* Filled By Badges */
+    .filled-by-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 500;
+        white-space: nowrap;
+    }
+
+    .filled-by-patient {
+        background: #dcfce7;
+        color: #15803d;
+        border: 1px solid #bbf7d0;
+    }
+
+    .filled-by-clinician {
+        background: #e0e7ff;
+        color: #3730a3;
+        border: 1px solid #c7d2fe;
+    }
+
+    /* Icon-Only Action Buttons */
+    .panss-icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        border-radius: 7px;
+        font-size: 14px;
+        transition: all 0.15s ease;
+        cursor: pointer;
+    }
+
+    .panss-view-button {
+        border: 1px solid var(--pr-primary-border);
+        background: var(--pr-primary-soft);
+        color: var(--pr-primary);
+    }
+
+    .panss-view-button:hover {
+        background: var(--pr-primary);
+        border-color: var(--pr-primary);
+        color: #fff;
+    }
+
+    .panss-delete-button {
+        border: 1px solid #fecaca;
+        background: #fff;
+        color: #dc2626;
+    }
+
+    .panss-delete-button:hover {
+        background: #dc2626;
+        border-color: #dc2626;
+        color: #fff;
+    }
+
+    /* Toast */
+    .panss-toast { position: fixed; top: 16px; right: 16px; z-index: 1100; display: flex; width: min(360px, calc(100vw - 32px)); align-items: center; gap: 13px; overflow: hidden; padding: 12px 16px; border-radius: 10px; color: #fff; box-shadow: 0 8px 20px rgba(15,23,42,.2); opacity: 1; transform: translateY(0); transition: opacity .25s ease, transform .25s ease; }
     .panss-toast-success { background: #0f766e; }
-    .panss-toast-error { background: #dc3545; }
+    .panss-toast-error { background: #dc2626; }
     .panss-toast.is-hiding { opacity: 0; transform: translateY(-8px); }
-    .panss-toast-icon { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border: 3px solid rgba(255,255,255,.9); border-radius: 50%; font-size: 16px; }
+    .panss-toast-icon { display: grid; width: 34px; height: 34px; flex: 0 0 auto; place-items: center; border: 2px solid rgba(255,255,255,.9); border-radius: 50%; font-size: 15px; }
     .panss-toast-copy { min-width: 0; }
-    .panss-toast-title { margin-right: 8px; font-size: 15px; font-weight: 800; }
+    .panss-toast-title { margin-right: 8px; font-size: 14px; font-weight: 700; }
     .panss-toast-message { font-size: 12.5px; }
     .panss-toast-progress { position: absolute; right: 0; bottom: 0; left: 0; height: 3px; background: rgba(255,255,255,.35); transform: scaleX(0); transform-origin: left; animation: panss-toast-progress 3s linear forwards; }
     @keyframes panss-toast-progress { to { transform: scaleX(1); } }
     @media (prefers-reduced-motion: reduce) { .panss-toast { transition: none; } .panss-toast-progress { animation: none; } }
-    .panss-records-empty, .panss-records-error { padding: 36px 20px; color: #64748b; font-size: 13px; text-align: center; }
+
+    .panss-records-empty, .panss-records-error { padding: 42px 20px; color: var(--pr-muted); font-size: 13.5px; text-align: center; }
     .panss-records-error { color: #991b1b; }
+
     .panss-score-chart { margin-bottom: 20px; padding: 16px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; }
-    .panss-score-chart h3 { margin: 0 0 14px; color: #0f172a; font-size: 14px; font-weight: 800; }
+    .panss-score-chart h3 { margin: 0 0 14px; color: #0f172a; font-size: 14px; font-weight: 700; }
     .panss-score-chart-content { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; }
     .panss-score-pie { width: 150px; height: 150px; flex: 0 0 150px; border-radius: 50%; }
     .panss-score-legend { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
     .panss-score-legend li { display: flex; align-items: center; gap: 9px; color: #334155; font-size: 13px; }
     .panss-score-swatch { width: 12px; height: 12px; flex: 0 0 12px; border-radius: 3px; }
-    @media (max-width: 700px) { .panss-records-page { padding: 20px 10px 30px; } .panss-records-header { align-items: flex-start; flex-direction: column; } .panss-records-action { width: 100%; justify-content: center; } .panss-records-table-wrap { padding: 4px 10px 14px; } }
+
+    @media (max-width: 768px) {
+        .panss-records-page { padding: 16px 10px 30px; }
+        .panss-records-header { flex-direction: column; align-items: flex-start; padding: 18px; }
+        .panss-records-action { width: 100%; justify-content: center; }
+        .panss-records-table-wrap { padding: 10px 12px 16px; }
+    }
 </style>
 
-<div class="container-fluid py-4 px-3 px-md-4">
+<div class="container-fluid py-3 px-2 px-md-4">
     <div class="panss-records-page">
         <?php if ($action_success !== ''): ?>
             <div class="panss-toast panss-toast-success" id="panssDeleteSuccessToast" role="status" aria-live="polite">
@@ -162,30 +445,45 @@ require 'layout/base.php';
                 <span class="panss-toast-progress" aria-hidden="true"></span>
             </div>
         <?php endif; ?>
+
         <div class="panss-records-header">
             <div>
+                <div class="panss-eyebrow">
+                    <i class="fa-solid fa-clipboard-list" aria-hidden="true"></i> Clinical Evaluation Archive
+                </div>
                 <h1>PANSS Assessment Records</h1>
-                <p>Review saved scale totals and all coded item ratings.</p>
+                <p>Review saved Positive, Negative, General, and Composite scores with complete item ratings.</p>
             </div>
-            <a class="panss-records-action" href="panss-assessments.php"><i class="bi bi-plus-lg" aria-hidden="true"></i> New assessment</a>
+            <a class="panss-records-action" href="panss-assessments.php">
+                <i class="bi bi-plus-lg" aria-hidden="true"></i> New Assessment
+            </a>
         </div>
 
         <section class="panss-records-panel" aria-labelledby="panss-records-title">
             <div class="panss-records-panel-heading">
-                <h2 id="panss-records-title">Assessment listing</h2>
-                <p><?php echo count($records); ?> saved record<?php echo count($records) === 1 ? '' : 's'; ?></p>
+                <h2 id="panss-records-title">Assessment Listing</h2>
+                <span class="records-count-pill">
+                    <?php echo count($records); ?> Saved Record<?php echo count($records) === 1 ? '' : 's'; ?>
+                </span>
             </div>
             <?php if ($load_error !== ''): ?>
                 <div class="panss-records-error" role="alert"><?php echo panss_records_escape($load_error); ?></div>
             <?php elseif (empty($records)): ?>
-                <div class="panss-records-empty">No assessments have been saved yet.</div>
+                <div class="panss-records-empty">No PANSS assessments have been saved yet.</div>
             <?php else: ?>
                 <div class="table-responsive panss-records-table-wrap">
                     <table class="panss-records-table custom-datatable">
                         <thead>
                             <tr>
-                                <th>Date</th><th>Patient</th><th>Positive scale</th><th>Negative scale</th>
-                                <th>General scale</th><th>Composite score</th><th>Clinician</th><th class="no-sort">Actions</th>
+                                <th>Date</th>
+                                <th>Patient</th>
+                                <th>Positive</th>
+                                <th>Negative</th>
+                                <th>General</th>
+                                <th>Composite</th>
+                                <th>Clinician</th>
+                                <th>Filled By</th>
+                                <th class="no-sort">Actions</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -193,28 +491,39 @@ require 'layout/base.php';
                                 <?php
                                 $patient_name = trim($record['patient_name']) ?: 'Unknown patient';
                                 $clinician_name = trim($record['clinician_name']) ?: 'Unknown clinician';
+                                $comp = (int) $record['composite_score'];
+                                $comp_class = $comp > 0 ? 'panss-score-comp-pos' : ($comp < 0 ? 'panss-score-comp-neg' : 'panss-score-comp-zero');
+                                $is_patient_filled = strtolower(trim((string) ($record['filled_by_type'] ?? 'clinician'))) === 'patient';
                                 ?>
                                 <tr>
-                                    <td data-order="<?php echo panss_records_escape($record['assessment_date']); ?>"><?php echo panss_records_escape(date('d M Y', strtotime($record['assessment_date']))); ?></td>
+                                    <td class="panss-date-cell" data-order="<?php echo panss_records_escape($record['assessment_date']); ?>">
+                                        <?php echo panss_records_escape(date('d M Y', strtotime($record['assessment_date']))); ?>
+                                    </td>
                                     <td>
                                         <span class="panss-records-client"><?php echo panss_records_escape($patient_name); ?></span>
-                                        <br><small>Session #: <?php echo (int) ($record['session_number'] ?? 0) > 0 ? (int) $record['session_number'] : '—'; ?></small>
+                                        <span class="panss-session-meta">Session #<?php echo (int) ($record['session_number'] ?? 0) > 0 ? (int) $record['session_number'] : '—'; ?></span>
                                     </td>
-                                    <td><span class="panss-score">Positive: <?php echo (int) $record['positive_score']; ?> / 49</span></td>
-                                    <td><span class="panss-score">Negative: <?php echo (int) $record['negative_score']; ?> / 49</span></td>
-                                    <td><span class="panss-score">General: <?php echo (int) $record['general_score']; ?> / 112</span></td>
-                                    <td><span class="panss-score">Composite: <?php echo (int) $record['composite_score'] > 0 ? '+' : ''; ?><?php echo (int) $record['composite_score']; ?></span></td>
-                                    <td><?php echo panss_records_escape($clinician_name); ?></td>
+                                    <td><span class="panss-score panss-score-p"><?php echo (int) $record['positive_score']; ?> / 49</span></td>
+                                    <td><span class="panss-score panss-score-n"><?php echo (int) $record['negative_score']; ?> / 49</span></td>
+                                    <td><span class="panss-score panss-score-g"><?php echo (int) $record['general_score']; ?> / 112</span></td>
+                                    <td><span class="panss-score <?php echo $comp_class; ?>"><?php echo $comp > 0 ? '+' : ''; ?><?php echo $comp; ?></span></td>
+                                    <td class="panss-clinician-cell"><?php echo panss_records_escape($clinician_name); ?></td>
                                     <td>
-                                        <div class="d-flex align-items-center gap-1">
-                                            <a class="panss-view-button text-decoration-none" href="panss-assessment-score.php?id=<?php echo (int) $record['id']; ?>">
-                                                <i class="bi bi-graph-up me-1" aria-hidden="true"></i> View report
+                                        <span class="filled-by-badge <?php echo $is_patient_filled ? 'filled-by-patient' : 'filled-by-clinician'; ?>">
+                                            <i class="fa-solid <?php echo $is_patient_filled ? 'fa-user' : 'fa-user-doctor'; ?>" aria-hidden="true"></i>
+                                            <?php echo $is_patient_filled ? 'Patient' : 'Clinician'; ?>
+                                        </span>
+                                    </td>
+                                    <td>
+                                        <div class="d-flex align-items-center gap-2">
+                                            <a class="panss-icon-btn panss-view-button text-decoration-none" href="panss-assessment-score.php?id=<?php echo (int) $record['id']; ?>" title="View Report" aria-label="View Report">
+                                                <i class="fa-solid fa-file-waveform"></i>
                                             </a>
                                             <form action="" method="post" class="d-inline" onsubmit="return confirm('Are you sure you want to delete this assessment record?');">
                                                 <input type="hidden" name="csrf_token" value="<?php echo panss_records_escape($_SESSION['panss_csrf_token']); ?>">
                                                 <input type="hidden" name="assessment_id" value="<?php echo (int) $record['id']; ?>">
-                                                <button type="submit" name="delete_assessment" value="1" class="panss-delete-button">
-                                                    <i class="bi bi-trash me-1" aria-hidden="true"></i> Delete
+                                                <button type="submit" name="delete_assessment" value="1" class="panss-icon-btn panss-delete-button" title="Delete Record" aria-label="Delete Record">
+                                                    <i class="bi bi-trash" aria-hidden="true"></i>
                                                 </button>
                                             </form>
                                         </div>
@@ -241,10 +550,10 @@ require 'layout/base.php';
             </div>
             <div class="modal-body">
                 <div class="d-flex flex-wrap gap-2 mb-3">
-                    <span class="panss-score">Positive: <span id="panssModalPositive" class="ms-1"></span> / 49</span>
-                    <span class="panss-score">Negative: <span id="panssModalNegative" class="ms-1"></span> / 49</span>
-                    <span class="panss-score">General: <span id="panssModalGeneral" class="ms-1"></span> / 112</span>
-                    <span class="panss-score">Composite: <span id="panssModalComposite" class="ms-1"></span></span>
+                    <span class="panss-score panss-score-p">Positive: <span id="panssModalPositive" class="ms-1"></span> / 49</span>
+                    <span class="panss-score panss-score-n">Negative: <span id="panssModalNegative" class="ms-1"></span> / 49</span>
+                    <span class="panss-score panss-score-g">General: <span id="panssModalGeneral" class="ms-1"></span> / 112</span>
+                    <span class="panss-score panss-score-comp-zero">Composite: <span id="panssModalComposite" class="ms-1"></span></span>
                 </div>
                 <section class="panss-score-chart" aria-labelledby="panssScoreChartTitle">
                     <h3 id="panssScoreChartTitle">Score breakdown</h3>

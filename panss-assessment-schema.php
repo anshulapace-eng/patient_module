@@ -19,8 +19,18 @@ $panss_schema_ready = $conn->query($panss_schema_sql);
 if (!$panss_schema_ready) {
     error_log('PANSS table initialization failed: ' . $conn->error);
 } else {
-    $demographic_column = $conn->query("SHOW COLUMNS FROM panss_assessments LIKE 'demographic_data'");
-    if ($demographic_column && $demographic_column->num_rows === 0) {
-        $conn->query("ALTER TABLE panss_assessments ADD COLUMN demographic_data LONGTEXT NULL AFTER clinical_notes");
+    $panss_extra_columns = [
+        'demographic_data' => "ALTER TABLE panss_assessments ADD COLUMN demographic_data LONGTEXT NULL AFTER clinical_notes",
+        'assignment_id'    => "ALTER TABLE panss_assessments ADD COLUMN assignment_id INT NULL AFTER demographic_data",
+        'course_id'        => "ALTER TABLE panss_assessments ADD COLUMN course_id INT NULL AFTER assignment_id",
+        'lesson_id'        => "ALTER TABLE panss_assessments ADD COLUMN lesson_id INT NULL AFTER course_id",
+        'filled_by_type'   => "ALTER TABLE panss_assessments ADD COLUMN filled_by_type VARCHAR(20) NOT NULL DEFAULT 'clinician' AFTER lesson_id",
+    ];
+
+    foreach ($panss_extra_columns as $col_name => $alter_sql) {
+        $col_check = $conn->query("SHOW COLUMNS FROM panss_assessments LIKE '" . $conn->real_escape_string($col_name) . "'");
+        if ($col_check && $col_check->num_rows === 0) {
+            $conn->query($alter_sql);
+        }
     }
 }
