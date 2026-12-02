@@ -17,6 +17,7 @@ $url_patient_id = ($url_patient_id === false || $url_patient_id < 1) ? 0 : (int)
 $is_patient_locked = $url_patient_id > 0;
 
 $session_role = (int) ($_SESSION['role'] ?? 0);
+$is_patient_view = ($session_role === 2);
 $is_authorized = isset($_SESSION['user_login']) && (
     $session_role === 1 ||
     ($is_patient_locked && $session_role === 2)
@@ -282,7 +283,22 @@ function panss_form_escape($value)
     return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 }
 
-require 'layout/base.php';
+if ($is_patient_view):
+?><!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title><?php echo panss_form_escape($page_title); ?></title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet">
+</head>
+<body class="bg-light patient-standalone-mode">
+<?php
+else:
+    require 'layout/base.php';
+endif;
 ?>
 <style>
     :root {
@@ -295,6 +311,32 @@ require 'layout/base.php';
         --pf-text: #0f172a;
         --pf-muted: #64748b;
         --pf-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.06), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+    }
+
+    /* Hide sidebar and header/navbar when patient opens the form */
+    body.patient-standalone-mode .sidebar,
+    body.patient-standalone-mode .admin-sidebar,
+    body.patient-standalone-mode .left-sidebar,
+    body.patient-standalone-mode #sidebar,
+    body.patient-standalone-mode #accordionSidebar,
+    body.patient-standalone-mode .navbar,
+    body.patient-standalone-mode .admin-navbar,
+    body.patient-standalone-mode .topbar,
+    body.patient-standalone-mode .main-header,
+    body.patient-standalone-mode .sidebar-backdrop,
+    body.patient-standalone-mode footer,
+    body.patient-standalone-mode .admin-footer {
+        display: none !important;
+    }
+
+    body.patient-standalone-mode .main-content,
+    body.patient-standalone-mode .content-wrapper,
+    body.patient-standalone-mode #content-wrapper,
+    body.patient-standalone-mode .page-wrapper {
+        margin: 0 !important;
+        padding: 0 !important;
+        width: 100% !important;
+        max-width: 100% !important;
     }
 
     .panss-page {
@@ -1613,4 +1655,14 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 </script>
 <?php endif; ?>
-<?php require 'layout/footer.php'; ?>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<?php
+if ($is_patient_view):
+?>
+</body>
+</html>
+<?php
+else:
+    require 'layout/footer.php';
+endif;
+?>
