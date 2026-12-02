@@ -10,11 +10,37 @@ if (!function_exists('assessment_demographics_normalize')) {
     function assessment_demographics_normalize($values)
     {
         $values = is_array($values) ? $values : [];
-        $keys = ['date', 'uhid', 'ip_no', 'client_name', 'consultant', 'contact_no', 'email_id', 'caregiver_name', 'filled_by'];
+        $keys = [
+            'date',
+            'uhid',
+            'ip_no',
+            'client_name',
+            'gender',
+            'consultant',
+            'contact_no',
+            'email_id',
+            'caregiver_name',
+            'contact_no_of_caregiver',
+            'filled_by',
+        ];
         $data = [];
         foreach ($keys as $key) {
             $data[$key] = is_string($values[$key] ?? null) ? trim($values[$key]) : '';
         }
+
+        // Purane ya alternate keys ke liye fallback
+        if ($data['gender'] === '' && is_string($values['sex'] ?? null)) {
+            $data['gender'] = trim($values['sex']);
+        }
+        if ($data['contact_no_of_caregiver'] === '') {
+            foreach (['caregiver_contact', 'caregiver_contact_no'] as $alias) {
+                if (is_string($values[$alias] ?? null) && trim($values[$alias]) !== '') {
+                    $data['contact_no_of_caregiver'] = trim($values[$alias]);
+                    break;
+                }
+            }
+        }
+
         return $data;
     }
 }
@@ -29,8 +55,6 @@ if (!function_exists('assessment_demographics_html')) {
         $hiddenFields = isset($options['hide_fields']) && is_array($options['hide_fields'])
             ? array_fill_keys($options['hide_fields'], true)
             : [];
-        $emailType = 'email';
-        $phoneType = 'tel';
 
         ob_start();
         ?>
@@ -45,48 +69,77 @@ if (!function_exists('assessment_demographics_html')) {
                     <input id="<?php echo assessment_demographics_escape($namePrefix); ?>_date" class="form-control" type="date" name="<?php echo assessment_demographics_escape($namePrefix); ?>[date]" value="<?php echo assessment_demographics_escape($values['date']); ?>" <?php echo $dateRequired ? 'required' : ''; ?>>
                 </div>
                 <?php endif; ?>
+
                 <?php if (!isset($hiddenFields['uhid'])): ?>
                 <div class="assessment-demographics-field">
                     <label for="<?php echo assessment_demographics_escape($namePrefix); ?>_uhid">UHID</label>
                     <input id="<?php echo assessment_demographics_escape($namePrefix); ?>_uhid" class="form-control" type="text" name="<?php echo assessment_demographics_escape($namePrefix); ?>[uhid]" value="<?php echo assessment_demographics_escape($values['uhid']); ?>">
                 </div>
                 <?php endif; ?>
+
                 <?php if (!isset($hiddenFields['ip_no'])): ?>
                 <div class="assessment-demographics-field">
                     <label for="<?php echo assessment_demographics_escape($namePrefix); ?>_ip_no">IP No.</label>
                     <input id="<?php echo assessment_demographics_escape($namePrefix); ?>_ip_no" class="form-control" type="text" name="<?php echo assessment_demographics_escape($namePrefix); ?>[ip_no]" value="<?php echo assessment_demographics_escape($values['ip_no']); ?>">
                 </div>
                 <?php endif; ?>
+
                 <?php if (!isset($hiddenFields['client_name'])): ?>
                 <div class="assessment-demographics-field">
                     <label for="<?php echo assessment_demographics_escape($namePrefix); ?>_client_name">CLIENT NAME<?php if ($clientRequired): ?><span class="text-danger"> *</span><?php endif; ?></label>
                     <input id="<?php echo assessment_demographics_escape($namePrefix); ?>_client_name" class="form-control" type="text" name="<?php echo assessment_demographics_escape($namePrefix); ?>[client_name]" value="<?php echo assessment_demographics_escape($values['client_name']); ?>" <?php echo $clientRequired ? 'required' : ''; ?>>
                 </div>
                 <?php endif; ?>
+
+                <?php if (!isset($hiddenFields['gender'])): ?>
+                <div class="assessment-demographics-field">
+                    <label for="<?php echo assessment_demographics_escape($namePrefix); ?>_gender">GENDER</label>
+                    <select id="<?php echo assessment_demographics_escape($namePrefix); ?>_gender" class="form-select" name="<?php echo assessment_demographics_escape($namePrefix); ?>[gender]">
+                        <option value="">-- Select Gender --</option>
+                        <?php foreach (['Male', 'Female', 'Other', 'Prefer not to say'] as $genderOpt): ?>
+                            <option value="<?php echo assessment_demographics_escape($genderOpt); ?>" <?php echo strcasecmp($values['gender'], $genderOpt) === 0 ? 'selected' : ''; ?>>
+                                <?php echo assessment_demographics_escape($genderOpt); ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <?php endif; ?>
+
                 <?php if (!isset($hiddenFields['consultant'])): ?>
                 <div class="assessment-demographics-field">
                     <label for="<?php echo assessment_demographics_escape($namePrefix); ?>_consultant">CONSULTANT</label>
                     <input id="<?php echo assessment_demographics_escape($namePrefix); ?>_consultant" class="form-control" type="text" name="<?php echo assessment_demographics_escape($namePrefix); ?>[consultant]" value="<?php echo assessment_demographics_escape($values['consultant']); ?>">
                 </div>
                 <?php endif; ?>
+
                 <?php if (!isset($hiddenFields['contact_no'])): ?>
                 <div class="assessment-demographics-field">
                     <label for="<?php echo assessment_demographics_escape($namePrefix); ?>_contact_no">CONTACT NO.</label>
                     <input id="<?php echo assessment_demographics_escape($namePrefix); ?>_contact_no" class="form-control" type="tel" name="<?php echo assessment_demographics_escape($namePrefix); ?>[contact_no]" value="<?php echo assessment_demographics_escape($values['contact_no']); ?>">
                 </div>
                 <?php endif; ?>
+
                 <?php if (!isset($hiddenFields['email_id'])): ?>
                 <div class="assessment-demographics-field">
                     <label for="<?php echo assessment_demographics_escape($namePrefix); ?>_email_id">EMAIL ID</label>
                     <input id="<?php echo assessment_demographics_escape($namePrefix); ?>_email_id" class="form-control" type="email" name="<?php echo assessment_demographics_escape($namePrefix); ?>[email_id]" value="<?php echo assessment_demographics_escape($values['email_id']); ?>">
                 </div>
                 <?php endif; ?>
+
                 <?php if (!isset($hiddenFields['caregiver_name'])): ?>
                 <div class="assessment-demographics-field">
                     <label for="<?php echo assessment_demographics_escape($namePrefix); ?>_caregiver_name">CAREGIVER NAME</label>
                     <input id="<?php echo assessment_demographics_escape($namePrefix); ?>_caregiver_name" class="form-control" type="text" name="<?php echo assessment_demographics_escape($namePrefix); ?>[caregiver_name]" value="<?php echo assessment_demographics_escape($values['caregiver_name']); ?>">
                 </div>
                 <?php endif; ?>
+
+                <?php if (!isset($hiddenFields['contact_no_of_caregiver'])): ?>
+                <div class="assessment-demographics-field">
+                    <label for="<?php echo assessment_demographics_escape($namePrefix); ?>_contact_no_of_caregiver">CAREGIVER CONTACT NO.</label>
+                    <input id="<?php echo assessment_demographics_escape($namePrefix); ?>_contact_no_of_caregiver" class="form-control" type="tel" name="<?php echo assessment_demographics_escape($namePrefix); ?>[contact_no_of_caregiver]" value="<?php echo assessment_demographics_escape($values['contact_no_of_caregiver']); ?>">
+                </div>
+                <?php endif; ?>
+
                 <?php if (!isset($hiddenFields['filled_by'])): ?>
                 <div class="assessment-demographics-field">
                     <label for="<?php echo assessment_demographics_escape($namePrefix); ?>_filled_by">FILLED BY</label>
@@ -101,7 +154,8 @@ if (!function_exists('assessment_demographics_html')) {
             .assessment-demographics-heading h3 { margin: 0; font-size: 14px; font-weight: 800; color: #334155; }
             .assessment-demographics-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 14px; }
             .assessment-demographics-field label { display: block; margin-bottom: 5px; color: #475569; font-size: 12px; font-weight: 700; }
-            .assessment-demographics-field .form-control { min-height: 38px; font-size: 13px; }
+            .assessment-demographics-field .form-control,
+            .assessment-demographics-field .form-select { min-height: 38px; font-size: 13px; }
             @media (max-width: 900px) { .assessment-demographics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
             @media (max-width: 560px) { .assessment-demographics-grid { grid-template-columns: 1fr; } }
         </style>
@@ -150,7 +204,7 @@ if (!function_exists('assessment_demographics_html')) {
 if (!function_exists('assessment_demographics_ensure_column')) {
     function assessment_demographics_ensure_column($conn, $tableName, $afterColumn = 'clinical_notes')
     {
-        $allowedTables = ['bprs_assessments', 'panss_assessments', 'ace_iii_assessments', 'assessment_responses'];
+        $allowedTables = ['bprs_assessments', 'panss_assessments', 'ymrs_assessments', 'ace_iii_assessments', 'assessment_responses'];
         if (!in_array($tableName, $allowedTables, true)) {
             return false;
         }

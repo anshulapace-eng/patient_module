@@ -19,24 +19,25 @@ header("Pragma: no-cache");
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="adminHMD professional admin dashboard template">
-  <title>Dashboard | adminHMD</title>
+  <title><?php echo isset($page_title) ? htmlspecialchars($page_title, ENT_QUOTES, 'UTF-8') : 'Dashboard | adminHMD'; ?></title>
 
   <link rel="stylesheet" href="assets/css/bootstrap.min.css">
   <link rel="stylesheet" href="assets/vendors/bootstrap-icons/bootstrap-icons.css">
   <link rel="stylesheet" href="assets/css/style.css">
-   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     
-    <!-- FontAwesome for Icons -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <!-- FontAwesome for Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 
-    <!-- DataTables Bootstrap 5 CSS -->
+  <!-- DataTables Bootstrap 5 CSS -->
   <link rel="stylesheet" href="https://cdn.datatables.net/1.13.6/css/dataTables.bootstrap5.min.css">
 
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+  <!-- Select2 CSS (Global) -->
+  <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
 
-   
+  <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
 
-  <!-- Custom CSS for Dropdown Animation and Layout -->
+  <!-- Custom CSS for Dropdown Animation, DataTables & Select2 -->
   <style>
     /* Menu Items Alignment */
     .sidebar-nav .nav-item {
@@ -53,9 +54,6 @@ header("Pragma: no-cache");
     .nav-link[aria-expanded="true"] .collapse-indicator i {
       transform: rotate(180deg);
     }
-
-
-
 
     /* DataTables Search & Pagination Styling */
     .dataTables_wrapper .row {
@@ -95,6 +93,81 @@ header("Pragma: no-cache");
         border: none;
     }
 
+    /* Global Select2 Styling */
+    .select2-container {
+        width: 100% !important;
+    }
+
+    .select2-container--default .select2-selection--single {
+        height: 41px;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        display: flex;
+        align-items: center;
+        padding: 0 8px;
+        background-color: #fff;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .select2-container--default.select2-container--focus .select2-selection--single,
+    .select2-container--default.select2-container--open .select2-selection--single {
+        border-color: #0f766e;
+        box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
+    }
+
+    .select2-container--default .select2-selection--single .select2-selection__rendered {
+        color: #0f172a;
+        font-size: 13.5px;
+        padding-left: 4px;
+        padding-right: 24px;
+        line-height: normal;
+    }
+
+    .select2-container--default .select2-selection--single .select2-selection__placeholder {
+        color: #64748b;
+    }
+
+    .select2-container--default .select2-selection--single .select2-selection__arrow {
+        height: 39px;
+        right: 8px;
+    }
+
+    .select2-container--default .select2-selection--single .select2-selection__clear {
+        margin-right: 6px;
+        color: #94a3b8;
+        font-size: 16px;
+    }
+
+    .select2-dropdown {
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.12);
+        overflow: hidden;
+        z-index: 1060;
+    }
+
+    .select2-container--default .select2-search--dropdown .select2-search__field {
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        padding: 6px 10px;
+        font-size: 13px;
+        outline: none;
+    }
+
+    .select2-container--default .select2-search--dropdown .select2-search__field:focus {
+        border-color: #0f766e;
+    }
+
+    .select2-container--default .select2-results__option--highlighted.select2-results__option--selectable {
+        background-color: #0f766e;
+        color: #fff;
+    }
+
+    .select2-results__option {
+        font-size: 13.5px;
+        padding: 8px 12px;
+    }
+
     /* Mobile view adjustments */
     @media (max-width: 767.98px) {
         .card-box { padding: 15px; }
@@ -114,18 +187,15 @@ header("Pragma: no-cache");
         }
         .action-buttons .btn { flex: 1; justify-content: center; }
     }
-    
-
   </style>
 </head>
 
 <body class="<?php echo ((int)($_SESSION['role'] ?? 0) === 2 ? 'ace-role-patient' : 'ace-role-admin'); ?>">
   <div class="admin-shell">
     <div class="sidebar-backdrop" data-sidebar-close></div>
-     <?php  require('sidebar.php') ?>
-   
+     <?php require('sidebar.php') ?>
 
     <div class="admin-main">
-      <?php  require('header.php') ?>
+      <?php require('header.php') ?>
 
       <main class="dashboard-content">

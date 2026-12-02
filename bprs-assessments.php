@@ -6,6 +6,7 @@ ob_start();
 
 require 'config.php';
 require 'assessment-demographics.php';
+require 'assessment-session.php';
 
 if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
@@ -157,6 +158,10 @@ if (!$schema_ready) {
 }
 
 if ($schema_ready) {
+    $schema_ready = assessment_session_ensure_schema($conn, 'bprs_assessments');
+    if (!$schema_ready) {
+        $error_msg = 'The session number could not be prepared. Please contact the system administrator.';
+    }
     $patient_result = $conn->query(
         "SELECT id, first_name, last_name, email FROM users WHERE role_id = 2 AND patient_id = " . PATIENT_SCOPE_ID . " ORDER BY first_name, last_name"
     );
@@ -173,6 +178,15 @@ if ($schema_ready) {
     if ($demographic_column && $demographic_column->num_rows === 0) {
         $conn->query("ALTER TABLE bprs_assessments ADD COLUMN demographic_data LONGTEXT NULL AFTER clinical_notes");
     }
+}
+$session_number_preview = $schema_ready
+    ? assessment_session_next_number($conn, 'bprs_assessments', $form_patient_id)
+    : false;
+$session_numbers_by_patient = $schema_ready
+    ? assessment_session_next_numbers($conn, 'bprs_assessments')
+    : [];
+if (($session_number_preview === false || $session_numbers_by_patient === false) && $schema_ready) {
+    $error_msg = 'The session number could not be prepared. Please contact the system administrator.';
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_bprs']) && $schema_ready) {
@@ -255,18 +269,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_bprs']) && $sc
             $score_data = json_encode($scores);
             $clinician_id = (int) $_SESSION['user_id'];
             $demographic_json = json_encode($demographics, JSON_UNESCAPED_UNICODE);
+            $session_number = assessment_session_next_number($conn, 'bprs_assessments', $patient_id);
+            if ($session_number === false) {
+                $error_msg = 'The session number could not be generated. Please try again.';
+            } else {
             $insert_stmt = $conn->prepare(
                 'INSERT INTO bprs_assessments
-                    (patient_id, clinician_id, assessment_date, total_score, score_data, clinical_notes, demographic_data)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)'
+                    (patient_id, session_number, clinician_id, assessment_date, total_score, score_data, clinical_notes, demographic_data)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
             );
             if (!$insert_stmt) {
                 error_log('BPRS insert prepare failed: ' . $conn->error);
                 $error_msg = 'The assessment could not be saved. Please try again.';
             } else {
                 $insert_stmt->bind_param(
-                    'iisisss',
+                    'iiisisss',
                     $patient_id,
+                    $session_number,
                     $clinician_id,
                     $assessment_date,
                     $total_score,
@@ -285,6 +304,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_bprs']) && $sc
                 error_log('BPRS insert failed: ' . $insert_stmt->error);
                 $insert_stmt->close();
                 $error_msg = 'The assessment could not be saved. Please try again.';
+            }
             }
         }
     }
@@ -424,7 +444,7 @@ require 'layout/base.php';
                 <div class="row g-3">
                     <div class="col-md-4">
                         <label class="form-label" for="patient_id">Client name <span class="text-danger">*</span></label>
-                        <select id="patient_id" name="patient_id" class="form-select" required>
+                        <select id="patient_id" name="patient_id" class="form-select" data-placeholder="-- Search & Select Patient --" required>
                             <option value="">Select a patient</option>
                             <?php foreach ($patients as $patient): ?>
                                 <?php $patient_name = trim(($patient['first_name'] ?? '') . ' ' . ($patient['last_name'] ?? '')) ?: ($patient['email'] ?? 'Patient'); ?>
@@ -432,14 +452,18 @@ require 'layout/base.php';
                             <?php endforeach; ?>
                         </select>
                     </div>
-                    <div class="col-md-3">
+                    <div class="col-md-4">
                         <label class="form-label" for="assessment_date">Date <span class="text-danger">*</span></label>
                         <input type="date" id="assessment_date" name="assessment_date" class="form-control" value="<?php echo bprs_escape($form_date); ?>" required>
                     </div>
-                    <div class="col-md-5">
+                    <div class="col-md-4">
                         <label class="form-label" for="clinician_name">Clinician</label>
                         <input type="text" id="clinician_name" class="form-control bg-light" value="<?php echo bprs_escape($clinician_name); ?>" readonly>
                     </div>
+                    <div class="col-md-4">
+                        <?php echo assessment_session_field($session_number_preview, 'bprs_session_number'); ?>
+                    </div>
+                    <?php echo assessment_session_bind_patient_select('patient_id', 'bprs_session_number', $session_numbers_by_patient); ?>
                 </div>
 
                 <?php $demographics['date'] = $demographics['date'] ?: $form_date; $demographics['filled_by'] = $demographics['filled_by'] ?: $clinician_name; echo assessment_demographics_html('demographics', $demographics, ['hide_fields' => ['date', 'client_name']]); ?>

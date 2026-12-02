@@ -5,6 +5,7 @@ if (session_status() === PHP_SESSION_NONE) {
 ob_start();
 
 require 'config.php';
+require_once 'assessment-session.php';
 
 if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
@@ -32,6 +33,7 @@ $scale_counts = [
     'ymrs' => 0,
     'ace_iii' => 0,
 ];
+$session_schema_error = '';
 
 $scale_meta = [
     'bdi'     => ['code' => 'BDI',     'name' => 'Beck Depression Inventory',  'color' => '#4f46e5', 'bg' => '#eef2ff'],
@@ -46,14 +48,18 @@ if (isset($conn)) {
     $scope = (int) PATIENT_SCOPE_ID;
 
     // 1. BDI (1) & BAI (2)
-    $beck_sql = "SELECT ar.id, aa.assessment_id, ar.patient_id, ar.assessment_date, ar.total_score, ar.status_text,
+    $beck_schema_ready = assessment_session_ensure_schema($conn, 'assessment_responses');
+    if (!$beck_schema_ready) {
+        $session_schema_error = 'Assessment session numbers could not be loaded. Please contact the system administrator.';
+    }
+    $beck_sql = "SELECT ar.id, aa.assessment_id, ar.patient_id, ar.session_number, ar.assessment_date, ar.total_score, ar.status_text,
                         TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(NULLIF(p.last_name, '.'), ''))) AS patient_name,
                         p.phone, p.email
                  FROM assessment_responses ar
                  INNER JOIN assigned_assessments aa ON aa.id = ar.assignment_id AND aa.assessment_id IN (1, 2)
                  INNER JOIN users p ON p.id = ar.patient_id AND p.role_id = 2 AND p.patient_id = {$scope}
                  ORDER BY ar.id DESC";
-    if ($res = $conn->query($beck_sql)) {
+    if ($beck_schema_ready && ($res = $conn->query($beck_sql))) {
         while ($row = $res->fetch_assoc()) {
             $is_bai = ((int) $row['assessment_id'] === 2);
             $key = $is_bai ? 'bai' : 'bdi';
@@ -62,6 +68,7 @@ if (isset($conn)) {
                 'scale' => $key,
                 'id' => (int) $row['id'],
                 'patient_id' => (int) $row['patient_id'],
+                'session_number' => (int) ($row['session_number'] ?? 0),
                 'patient_name' => trim((string) $row['patient_name']) ?: 'Unnamed patient',
                 'contact' => $row['phone'] ?: ($row['email'] ?: 'No contact'),
                 'clinician_name' => 'Self / Clinician',
@@ -76,8 +83,12 @@ if (isset($conn)) {
 
     // 2. BPRS
     $chk = $conn->query("SHOW TABLES LIKE 'bprs_assessments'");
-    if ($chk && $chk->num_rows > 0) {
-        $bprs_sql = "SELECT b.id, b.patient_id, b.assessment_date, b.total_score,
+    $bprs_schema_ready = $chk && $chk->num_rows > 0 && assessment_session_ensure_schema($conn, 'bprs_assessments');
+    if ($chk && $chk->num_rows > 0 && !$bprs_schema_ready) {
+        $session_schema_error = 'Assessment session numbers could not be loaded. Please contact the system administrator.';
+    }
+    if ($bprs_schema_ready) {
+        $bprs_sql = "SELECT b.id, b.patient_id, b.session_number, b.assessment_date, b.total_score,
                             TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(NULLIF(p.last_name, '.'), ''))) AS patient_name,
                             p.phone, p.email,
                             TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(NULLIF(c.last_name, '.'), ''))) AS clinician_name
@@ -92,6 +103,7 @@ if (isset($conn)) {
                     'scale' => 'bprs',
                     'id' => (int) $row['id'],
                     'patient_id' => (int) $row['patient_id'],
+                    'session_number' => (int) ($row['session_number'] ?? 0),
                     'patient_name' => trim((string) $row['patient_name']) ?: 'Unnamed patient',
                     'contact' => $row['phone'] ?: ($row['email'] ?: 'No contact'),
                     'clinician_name' => trim((string) $row['clinician_name']) ?: 'Clinician',
@@ -107,8 +119,12 @@ if (isset($conn)) {
 
     // 3. PANSS
     $chk = $conn->query("SHOW TABLES LIKE 'panss_assessments'");
-    if ($chk && $chk->num_rows > 0) {
-        $panss_sql = "SELECT a.id, a.patient_id, a.assessment_date, a.positive_score, a.negative_score, a.general_score, a.composite_score,
+    $panss_schema_ready = $chk && $chk->num_rows > 0 && assessment_session_ensure_schema($conn, 'panss_assessments');
+    if ($chk && $chk->num_rows > 0 && !$panss_schema_ready) {
+        $session_schema_error = 'Assessment session numbers could not be loaded. Please contact the system administrator.';
+    }
+    if ($panss_schema_ready) {
+        $panss_sql = "SELECT a.id, a.patient_id, a.session_number, a.assessment_date, a.positive_score, a.negative_score, a.general_score, a.composite_score,
                              TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(NULLIF(p.last_name, '.'), ''))) AS patient_name,
                              p.phone, p.email,
                              TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(NULLIF(c.last_name, '.'), ''))) AS clinician_name
@@ -124,6 +140,7 @@ if (isset($conn)) {
                     'scale' => 'panss',
                     'id' => (int) $row['id'],
                     'patient_id' => (int) $row['patient_id'],
+                    'session_number' => (int) ($row['session_number'] ?? 0),
                     'patient_name' => trim((string) $row['patient_name']) ?: 'Unnamed patient',
                     'contact' => $row['phone'] ?: ($row['email'] ?: 'No contact'),
                     'clinician_name' => trim((string) $row['clinician_name']) ?: 'Clinician',
@@ -139,8 +156,12 @@ if (isset($conn)) {
 
     // 4. YMRS
     $chk = $conn->query("SHOW TABLES LIKE 'ymrs_assessments'");
-    if ($chk && $chk->num_rows > 0) {
-        $ymrs_sql = "SELECT y.id, y.patient_id, y.assessment_date, y.total_score,
+    $ymrs_schema_ready = $chk && $chk->num_rows > 0 && assessment_session_ensure_schema($conn, 'ymrs_assessments');
+    if ($chk && $chk->num_rows > 0 && !$ymrs_schema_ready) {
+        $session_schema_error = 'Assessment session numbers could not be loaded. Please contact the system administrator.';
+    }
+    if ($ymrs_schema_ready) {
+        $ymrs_sql = "SELECT y.id, y.patient_id, y.session_number, y.assessment_date, y.total_score,
                             TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(NULLIF(p.last_name, '.'), ''))) AS patient_name,
                             p.phone, p.email,
                             TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(NULLIF(c.last_name, '.'), ''))) AS clinician_name
@@ -156,6 +177,7 @@ if (isset($conn)) {
                     'scale' => 'ymrs',
                     'id' => (int) $row['id'],
                     'patient_id' => (int) $row['patient_id'],
+                    'session_number' => (int) ($row['session_number'] ?? 0),
                     'patient_name' => trim((string) $row['patient_name']) ?: 'Unnamed patient',
                     'contact' => $row['phone'] ?: ($row['email'] ?: 'No contact'),
                     'clinician_name' => trim((string) $row['clinician_name']) ?: 'Clinician',
@@ -172,7 +194,14 @@ if (isset($conn)) {
     // 5. ACE-III
     $chk = $conn->query("SHOW TABLES LIKE 'ace_iii_assessments'");
     if ($chk && $chk->num_rows > 0) {
-        $ace_sql = "SELECT a.id, a.patient_id, a.assessment_date, a.total_score, a.status,
+        require_once 'ace-iii-assessment-schema.php';
+    }
+    $ace_schema_ready = $chk && $chk->num_rows > 0 && !empty($ace_iii_schema_ready);
+    if ($chk && $chk->num_rows > 0 && !$ace_schema_ready) {
+        $session_schema_error = 'Assessment session numbers could not be loaded. Please contact the system administrator.';
+    }
+    if ($ace_schema_ready) {
+        $ace_sql = "SELECT a.id, a.patient_id, a.session_number, a.assessment_date, a.total_score, a.status,
                            TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(NULLIF(p.last_name, '.'), ''))) AS patient_name,
                            p.phone, p.email,
                            TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(NULLIF(c.last_name, '.'), ''))) AS clinician_name
@@ -189,6 +218,7 @@ if (isset($conn)) {
                     'scale' => 'ace_iii',
                     'id' => (int) $row['id'],
                     'patient_id' => (int) $row['patient_id'],
+                    'session_number' => (int) ($row['session_number'] ?? 0),
                     'patient_name' => trim((string) $row['patient_name']) ?: 'Unnamed patient',
                     'contact' => $row['phone'] ?: ($row['email'] ?: 'No contact'),
                     'clinician_name' => trim((string) $row['clinician_name']) ?: 'Waiting for scorer',
@@ -587,35 +617,44 @@ require 'layout/base.php';
         font-weight: 800;
     }
 
+    /* Enterprise SaaS Table Design */
     .ar-table {
         width: 100%;
-        border-collapse: collapse;
+        border-collapse: separate;
+        border-spacing: 0;
     }
 
-    .ar-table th {
+    .ar-table thead th {
         background: #f8fafc;
-        color: #475569;
-        font-size: 10.5px;
-        font-weight: 800;
+        color: #64748b;
+        font-size: 11px;
+        font-weight: 700;
         text-transform: uppercase;
-        letter-spacing: 0.05em;
-        padding: 12px 16px;
+        letter-spacing: 0.06em;
+        padding: 11px 16px;
         border-bottom: 1px solid var(--ar-border);
         text-align: left;
         white-space: nowrap;
     }
 
-    .ar-table td {
-        padding: 13px 16px;
-        border-bottom: 1px solid var(--ar-border-soft);
+    .ar-table tbody td {
+        padding: 9px 16px;
+        border-bottom: 1px solid #f1f5f9;
         font-size: 13px;
         vertical-align: middle;
+        line-height: 1.25;
+        transition: background-color 0.12s ease;
     }
 
-    .ar-table tbody tr:hover {
-        background: #fcfefd;
+    .ar-table tbody tr:last-child td {
+        border-bottom: 0;
     }
 
+    .ar-table tbody tr:hover td {
+        background: #f8fafc;
+    }
+
+    /* Patient Cell */
     .ar-pt-cell {
         display: flex;
         align-items: center;
@@ -623,12 +662,13 @@ require 'layout/base.php';
     }
 
     .ar-avatar {
-        width: 34px;
-        height: 34px;
-        border-radius: 9px;
-        background: var(--ar-primary-soft);
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        background: linear-gradient(135deg, #f0fdfa, #ccfbf1);
         color: var(--ar-primary);
-        font-size: 11.5px;
+        border: 1px solid #99f6e4;
+        font-size: 11px;
         font-weight: 800;
         display: grid;
         place-items: center;
@@ -637,61 +677,148 @@ require 'layout/base.php';
 
     .ar-pt-name {
         display: block;
-        font-weight: 700;
-        color: var(--ar-text);
+        font-weight: 600;
+        font-size: 13px;
+        color: #0f172a;
+        white-space: nowrap;
     }
 
     .ar-pt-sub {
         display: block;
-        font-size: 11.5px;
-        color: var(--ar-muted);
+        font-size: 11px;
+        color: #64748b;
+        white-space: nowrap;
+        margin-top: 1px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    /* Assessment Inline */
+    .ar-scale-inline {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        white-space: nowrap;
     }
 
     .ar-scale-badge {
         display: inline-flex;
         align-items: center;
-        padding: 4px 10px;
-        border-radius: 7px;
-        font-size: 11.5px;
-        font-weight: 800;
-        letter-spacing: 0.02em;
+        padding: 3px 8px;
+        border-radius: 6px;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+    }
+
+    .ar-scale-full {
+        font-size: 12px;
+        color: #64748b;
+        font-weight: 400;
+    }
+
+    .ar-session-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: #f0fdfa;
+        color: #0f766e;
+        font-size: 11px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+    }
+
+    /* Split Metric Chip for Score & Interpretation */
+    .ar-score-chip {
+        display: inline-flex;
+        align-items: center;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        background: #ffffff;
+        overflow: hidden;
         white-space: nowrap;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
     }
 
-    .ar-score-main {
-        display: block;
+    .ar-score-val {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 2px;
+        padding: 4px 10px;
+        background: #ffffff;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .ar-score-num {
+        font-size: 13px;
         font-weight: 800;
-        color: var(--ar-text);
+        color: #0f172a;
     }
 
-    .ar-score-sev {
-        display: block;
-        font-size: 11.5px;
+    .ar-score-max {
+        font-size: 11px;
         font-weight: 600;
-        color: var(--ar-primary);
-        margin-top: 2px;
+        color: #94a3b8;
     }
 
-    .ar-report-btn {
+    .ar-score-meta {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 6px 13px;
-        border-radius: 8px;
-        background: var(--ar-primary-soft);
-        color: var(--ar-primary);
-        border: 1px solid var(--ar-primary-border);
-        font-size: 12px;
+        padding: 4px 10px;
+        background: var(--chip-bg, #f8fafc);
+        border-left: 1px solid #e2e8f0;
+        font-size: 11.5px;
         font-weight: 700;
+        color: var(--chip-c, #334155);
+    }
+
+    .ar-score-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--chip-c, #0f766e);
+        flex-shrink: 0;
+    }
+
+    /* Clinician & Date */
+    .ar-clinician {
+        white-space: nowrap;
+        color: #334155;
+        font-size: 12.5px;
+        font-weight: 500;
+    }
+
+    .ar-date {
+        white-space: nowrap;
+        color: #64748b;
+        font-size: 12.5px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    /* Subtle Enterprise Action Button */
+    .ar-report-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 5px 11px;
+        border-radius: 7px;
+        background: #fff;
+        color: #0f766e;
+        border: 1px solid #cbd5e1;
+        font-size: 12px;
+        font-weight: 600;
         text-decoration: none;
         white-space: nowrap;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
         transition: all 0.15s ease;
     }
 
     .ar-report-btn:hover {
-        background: var(--ar-primary);
+        background: #0f766e;
         color: #fff;
-        border-color: var(--ar-primary);
+        border-color: #0f766e;
+        box-shadow: 0 2px 6px rgba(15, 118, 110, 0.22);
     }
 
     .ar-empty {
@@ -832,6 +959,9 @@ require 'layout/base.php';
             <span class="ar-count-badge"><?php echo $filtered_count; ?> Records</span>
         </div>
 
+        <?php if ($session_schema_error !== ''): ?>
+            <div class="ar-empty" role="alert"><?php echo all_rec_e($session_schema_error); ?></div>
+        <?php endif; ?>
         <?php if (empty($filtered_records)): ?>
             <div class="ar-empty">No assessment records match the selected filters.</div>
         <?php else: ?>
@@ -850,6 +980,9 @@ require 'layout/base.php';
                     <tbody>
                         <?php foreach ($filtered_records as $rec):
                             $meta = $scale_meta[$rec['scale']];
+                            $score_parts = explode('/', $rec['score_display'], 2);
+                            $score_num = trim($score_parts[0] ?? '');
+                            $score_max = isset($score_parts[1]) ? '/ ' . trim($score_parts[1]) : '';
                         ?>
                             <tr>
                                 <td>
@@ -862,17 +995,30 @@ require 'layout/base.php';
                                     </div>
                                 </td>
                                 <td>
-                                    <span class="ar-scale-badge" style="background: <?php echo all_rec_e($meta['bg']); ?>; color: <?php echo all_rec_e($meta['color']); ?>;">
-                                        <?php echo all_rec_e($meta['code']); ?>
-                                    </span>
-                                    <div style="font-size:11.5px;color:#64748b;margin-top:3px;"><?php echo all_rec_e($meta['name']); ?></div>
+                                    <div class="ar-scale-inline">
+                                        <span class="ar-scale-badge" style="background: <?php echo all_rec_e($meta['bg']); ?>; color: <?php echo all_rec_e($meta['color']); ?>;">
+                                            <?php echo all_rec_e($meta['code']); ?>
+                                        </span>
+                                        <span class="ar-scale-full">(<?php echo all_rec_e($meta['name']); ?>)</span>
+                                        <span class="ar-session-badge">Session #<?php echo (int) ($rec['session_number'] ?? 0) > 0 ? (int) $rec['session_number'] : '—'; ?></span>
+                                    </div>
                                 </td>
                                 <td>
-                                    <span class="ar-score-main"><?php echo all_rec_e($rec['score_display']); ?></span>
-                                    <span class="ar-score-sev"><?php echo all_rec_e($rec['severity']); ?></span>
+                                    <div class="ar-score-chip" style="--chip-c: <?php echo all_rec_e($meta['color']); ?>; --chip-bg: <?php echo all_rec_e($meta['bg']); ?>;">
+                                        <span class="ar-score-val">
+                                            <span class="ar-score-num"><?php echo all_rec_e($score_num); ?></span>
+                                            <?php if ($score_max !== ''): ?>
+                                                <span class="ar-score-max"><?php echo all_rec_e($score_max); ?></span>
+                                            <?php endif; ?>
+                                        </span>
+                                        <span class="ar-score-meta">
+                                            <span class="ar-score-dot"></span>
+                                            <?php echo all_rec_e($rec['severity']); ?>
+                                        </span>
+                                    </div>
                                 </td>
-                                <td><?php echo all_rec_e($rec['clinician_name']); ?></td>
-                                <td data-order="<?php echo all_rec_e($rec['date']); ?>">
+                                <td class="ar-clinician"><?php echo all_rec_e($rec['clinician_name']); ?></td>
+                                <td class="ar-date" data-order="<?php echo all_rec_e($rec['date']); ?>">
                                     <?php echo $rec['date'] ? date('d M Y', strtotime($rec['date'])) : '—'; ?>
                                 </td>
                                 <td style="text-align:right;">

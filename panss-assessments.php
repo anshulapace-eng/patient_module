@@ -8,6 +8,7 @@ require 'config.php';
 require 'panss-assessment-items.php';
 require 'panss-assessment-schema.php';
 require 'assessment-demographics.php';
+require 'assessment-session.php';
 
 if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
@@ -20,6 +21,7 @@ $success_msg = '';
 $error_msg = '';
 $field_errors = [];
 $score_errors = [];
+$session_numbers_by_patient = [];
 $submitted_scores = is_array($_POST['scores'] ?? null) ? $_POST['scores'] : [];
 $patient_input = $_POST['patient_id'] ?? '';
 $form_patient_id = is_string($patient_input) || is_int($patient_input)
@@ -44,6 +46,9 @@ if (isset($_SESSION['panss_form_success'])) {
 }
 
 $schema_ready = $panss_schema_ready;
+if ($schema_ready) {
+    $schema_ready = assessment_session_ensure_schema($conn, 'panss_assessments');
+}
 if (!$schema_ready) {
     $error_msg = 'The assessment table could not be initialized. Please contact the system administrator.';
 } else {
@@ -56,6 +61,13 @@ if (!$schema_ready) {
     if ($patients_result) {
         while ($patient = $patients_result->fetch_assoc()) {
             $patients[] = $patient;
+        }
+        $session_number_preview = $schema_ready
+            ? assessment_session_next_number($conn, 'panss_assessments', $form_patient_id)
+            : false;
+        $session_numbers_by_patient = assessment_session_next_numbers($conn, 'panss_assessments');
+        if ($session_number_preview === false || $session_numbers_by_patient === false) {
+            $error_msg = 'The session number could not be prepared. Please contact the system administrator.';
         }
     } else {
         error_log('PANSS patient list query failed: ' . $conn->error);
@@ -143,22 +155,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_panss']) && $s
         $negative_score = $section_totals['N'];
         $general_score = $section_totals['G'];
         $composite_score = $positive_score - $negative_score;
+        $session_number = assessment_session_next_number($conn, 'panss_assessments', $form_patient_id);
         $score_data = json_encode($scores);
         $clinician_id = (int) ($_SESSION['user_id'] ?? 0);
         $demographic_json = json_encode($demographics, JSON_UNESCAPED_UNICODE);
+        if ($session_number === false) {
+            $error_msg = 'The session number could not be generated. Please try again.';
+        } else {
         $insert_stmt = $conn->prepare(
             'INSERT INTO panss_assessments
-                (patient_id, clinician_id, assessment_date, positive_score, negative_score,
+                (patient_id, session_number, clinician_id, assessment_date, positive_score, negative_score,
                  general_score, composite_score, score_data, clinical_notes, demographic_data)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         if (!$insert_stmt) {
             error_log('PANSS insert prepare failed: ' . $conn->error);
             $error_msg = 'The assessment could not be saved. Please try again.';
         } else {
             $insert_stmt->bind_param(
-                'iisiiiisss',
+                'iiisiiiisss',
                 $form_patient_id,
+                $session_number,
                 $clinician_id,
                 $form_date,
                 $positive_score,
@@ -179,6 +196,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_panss']) && $s
             error_log('PANSS insert failed: ' . $insert_stmt->error);
             $insert_stmt->close();
             $error_msg = 'The assessment could not be saved. Please try again.';
+        }
         }
     }
 }
@@ -885,7 +903,7 @@ require 'layout/base.php';
                 <div class="panss-meta">
                     <div class="panss-field<?php echo isset($field_errors['patient_id']) ? ' has-error' : ''; ?>" id="patient_idField">
                         <label for="patient_id">Client Name <span class="text-danger">*</span></label>
-                        <select class="form-select" id="patient_id" name="patient_id" required aria-describedby="error_patient_id">
+                        <select class="form-select" id="patient_id" name="patient_id" data-placeholder="-- Search & Select Patient --" required aria-describedby="error_patient_id">
                             <option value="">-- Select Patient --</option>
                             <?php foreach ($patients as $patient): ?>
                                 <?php
@@ -908,6 +926,10 @@ require 'layout/base.php';
                         <label for="clinician_name">Evaluating Clinician</label>
                         <input class="form-control bg-light" type="text" id="clinician_name" value="<?php echo panss_form_escape($clinician_name); ?>" readonly>
                     </div>
+                    <div class="panss-field">
+                        <?php echo assessment_session_field($session_number_preview, 'panss_session_number'); ?>
+                    </div>
+                    <?php echo assessment_session_bind_patient_select('patient_id', 'panss_session_number', $session_numbers_by_patient); ?>
                 </div>
 
                 <?php echo assessment_demographics_html('demographics', $demographics, ['hide_fields' => ['date', 'client_name']]); ?>

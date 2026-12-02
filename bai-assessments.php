@@ -3,6 +3,7 @@ if (session_status() === PHP_SESSION_NONE) session_start();
 ob_start();
 require 'config.php';
 require 'assessment-demographics.php';
+require 'assessment-session.php';
 
 if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
@@ -24,6 +25,16 @@ $demographics['filled_by'] = $demographics['filled_by'] ?: $clinician_name;
 
 if (!isset($_SESSION['bai_csrf_token'])) $_SESSION['bai_csrf_token'] = bin2hex(random_bytes(32));
 assessment_demographics_ensure_column($conn, 'assessment_responses', 'status_text');
+$session_schema_ready = assessment_session_ensure_schema($conn, 'assessment_responses');
+$session_number_preview = $session_schema_ready
+    ? assessment_session_next_number($conn, 'assessment_responses', $form_patient_id, $assessment_id)
+    : false;
+$session_numbers_by_patient = $session_schema_ready
+    ? assessment_session_next_numbers($conn, 'assessment_responses', $assessment_id)
+    : [];
+if (!$session_schema_ready || $session_number_preview === false || $session_numbers_by_patient === false) {
+    $error_msg = 'The session number could not be prepared. Please contact the system administrator.';
+}
 
 $result = $conn->query("SELECT id, first_name, last_name, phone, email FROM users WHERE role_id = 2 AND patient_id = " . PATIENT_SCOPE_ID . " ORDER BY first_name, last_name");
 if ($result) while ($row = $result->fetch_assoc()) $patients[] = $row;
@@ -45,7 +56,7 @@ while ($question = $q_rows->fetch_assoc()) {
 }
 $q_result->close();
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $session_schema_ready) {
     $token = $_POST['csrf_token'] ?? '';
     if (!is_string($token) || !hash_equals($_SESSION['bai_csrf_token'], $token)) {
         $error_msg = 'Your form session expired. Reload and submit again.';
@@ -121,22 +132,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $json = json_encode($responses, JSON_UNESCAPED_UNICODE);
             $demographic_json = json_encode($demographics, JSON_UNESCAPED_UNICODE);
-            $insert = $conn->prepare('INSERT INTO assessment_responses (patient_id, assignment_id, user_name, user_email, user_mobile, assessment_date, total_score, status_text, responses_data, demographic_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-            $insert->bind_param('iissssisss', $form_patient_id, $assignment_id, $patient_name, $patient_email, $patient_phone, $form_date, $total, $status, $json, $demographic_json);
-           if ($insert->execute()) {
-                $new_response_id = (int) $insert->insert_id; // UPDATE se pehle ID save karein
-                $insert->close();
+            $session_number = assessment_session_next_number($conn, 'assessment_responses', $form_patient_id, $assessment_id);
+            if ($session_number === false) {
+                $error_msg = 'The session number could not be generated. Please try again.';
+            } else {
+                $insert = $conn->prepare('INSERT INTO assessment_responses (patient_id, assessment_id, assignment_id, user_name, user_email, user_mobile, assessment_date, total_score, status_text, responses_data, demographic_data, session_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+                if (!$insert) {
+                    error_log('BAI insert prepare failed: ' . $conn->error);
+                    $error_msg = 'The assessment could not be saved. Please try again.';
+                } else {
+                    $insert->bind_param('iiissssisssi', $form_patient_id, $assessment_id, $assignment_id, $patient_name, $patient_email, $patient_phone, $form_date, $total, $status, $json, $demographic_json, $session_number);
+                    if ($insert->execute()) {
+                        $new_response_id = (int) $insert->insert_id;
+                        $insert->close();
 
-                $update = $conn->prepare("UPDATE assigned_assessments SET status = 'completed' WHERE id = ? LIMIT 1");
-                $update->bind_param('i', $assignment_id);
-                $update->execute();
-                $update->close();
+                        $update = $conn->prepare("UPDATE assigned_assessments SET status = 'completed' WHERE id = ? LIMIT 1");
+                        $update->bind_param('i', $assignment_id);
+                        $update->execute();
+                        $update->close();
 
-                $_SESSION['bai_csrf_token'] = bin2hex(random_bytes(32));
-                header('Location: bai-assessment-score.php?id=' . $new_response_id);
-                exit;
+                        $_SESSION['bai_csrf_token'] = bin2hex(random_bytes(32));
+                        header('Location: bai-assessment-score.php?id=' . $new_response_id);
+                        exit;
+                    }
+                    error_log('BAI insert failed: ' . $insert->error);
+                    $insert->close();
+                    $error_msg = 'The assessment could not be saved. Please try again.';
+                }
             }
-            $error_msg = 'The assessment could not be saved. Please try again.';
         }
     }
 }
@@ -628,7 +651,7 @@ require 'layout/base.php';
                 <div class="bai-grid">
                     <div class="bai-field">
                         <label for="patient_id">Client Name <span class="text-danger">*</span></label>
-                        <select name="patient_id" id="patient_id" class="form-select" required>
+                        <select name="patient_id" id="patient_id" class="form-select" data-placeholder="-- Search & Select Patient --" required>
                             <option value="">-- Select Patient --</option>
                             <?php foreach ($patients as $patient):
                                 $name = trim(($patient['first_name'] ?? '') . ' ' . ($patient['last_name'] ?? '')) ?: ($patient['email'] ?? 'Patient');
@@ -647,7 +670,11 @@ require 'layout/base.php';
                         <label for="clinician_name">Evaluating Clinician</label>
                         <input type="text" id="clinician_name" class="form-control bg-light" value="<?php echo bai_escape($clinician_name); ?>" readonly>
                     </div>
+                    <div class="bai-field">
+                        <?php echo assessment_session_field($session_number_preview); ?>
+                    </div>
                 </div>
+                <?php echo assessment_session_bind_patient_select('patient_id', 'session_number', $session_numbers_by_patient); ?>
                 <?php
                 $demographics['date'] = $demographics['date'] ?: $form_date;
                 $demographics['filled_by'] = $demographics['filled_by'] ?: $clinician_name;

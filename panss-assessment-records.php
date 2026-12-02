@@ -6,6 +6,7 @@ ob_start();
 
 require 'config.php';
 require 'panss-assessment-schema.php';
+require_once 'assessment-session.php';
 
 if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
@@ -15,6 +16,7 @@ if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
 $page_title = 'PANSS Assessment Records - Vimhans Academic';
 $records = [];
 $load_error = '';
+$panss_schema_ready = $panss_schema_ready && assessment_session_ensure_schema($conn, 'panss_assessments');
 $action_success = '';
 $action_error = '';
 
@@ -71,7 +73,7 @@ function panss_records_escape($value)
     return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 }
 
-$records_query = "SELECT p.id, p.patient_id, p.clinician_id, p.assessment_date,
+$records_query = "SELECT p.id, p.patient_id, p.clinician_id, p.assessment_date, p.session_number,
         p.positive_score, p.negative_score, p.general_score, p.composite_score,
         p.score_data, p.clinical_notes,
         TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(NULLIF(u.last_name, '.'), ''))) AS patient_name,
@@ -194,7 +196,10 @@ require 'layout/base.php';
                                 ?>
                                 <tr>
                                     <td data-order="<?php echo panss_records_escape($record['assessment_date']); ?>"><?php echo panss_records_escape(date('d M Y', strtotime($record['assessment_date']))); ?></td>
-                                    <td><span class="panss-records-client"><?php echo panss_records_escape($patient_name); ?></span></td>
+                                    <td>
+                                        <span class="panss-records-client"><?php echo panss_records_escape($patient_name); ?></span>
+                                        <br><small>Session #: <?php echo (int) ($record['session_number'] ?? 0) > 0 ? (int) $record['session_number'] : '—'; ?></small>
+                                    </td>
                                     <td><span class="panss-score">Positive: <?php echo (int) $record['positive_score']; ?> / 49</span></td>
                                     <td><span class="panss-score">Negative: <?php echo (int) $record['negative_score']; ?> / 49</span></td>
                                     <td><span class="panss-score">General: <?php echo (int) $record['general_score']; ?> / 112</span></td>

@@ -7,6 +7,7 @@ require 'config.php';
 require 'ymrs-assessment-items.php';
 require 'ymrs-assessment-schema.php';
 require 'assessment-demographics.php';
+require_once 'assessment-session.php';
 
 if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
@@ -21,6 +22,7 @@ function ymrs_score_escape($v)
 $page_title = 'YMRS Score Report - Vimhans Academic';
 $record = null;
 $load_error = '';
+$ymrs_schema_ready = $ymrs_schema_ready && assessment_session_ensure_schema($conn, 'ymrs_assessments');
 $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
 
 if ($id === false || $id < 1) {
@@ -31,7 +33,7 @@ if ($id === false || $id < 1) {
     $load_error = 'Assessment records are unavailable.';
 } else {
     $stmt = $conn->prepare(
-        'SELECT y.id, y.assessment_date, y.total_score, y.score_data, y.clinical_notes, y.demographic_data,
+        'SELECT y.id, y.session_number, y.assessment_date, y.total_score, y.score_data, y.clinical_notes, y.demographic_data,
                 TRIM(CONCAT(COALESCE(u.first_name,"")," ",COALESCE(NULLIF(u.last_name,"."),""))) AS patient_name,
                 TRIM(CONCAT(COALESCE(c.first_name,"")," ",COALESCE(NULLIF(c.last_name,"."),""))) AS clinician_name
          FROM ymrs_assessments y
@@ -109,6 +111,7 @@ if ($record) {
     // Exact 2-Column Header Order (Client Name first from dropdown, followed by client's exact sequence)
     $demographics = [
         'Client Name'             => $patient_name,
+        'Session Number'          => (int) ($record['session_number'] ?? 0) > 0 ? (int) $record['session_number'] : '—',
         'Date'                    => $formatted_date,
         'UHID'                    => $get_demo(['uhid']),
         'Age / Gender'            => $age_gender_combined,

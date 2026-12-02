@@ -61,7 +61,7 @@ if ($assessment_id === false || $assessment_id < 1) {
     $load_error = 'Assessment records are unavailable. Please try again later.';
 } else {
     $stmt = $conn->prepare(
-        "SELECT a.id, a.patient_id, a.assessment_date, a.total_score,
+        "SELECT a.id, a.patient_id, a.session_number, a.assessment_date, a.total_score,
                 a.attention_score, a.memory_score, a.fluency_score, a.language_score,
                 a.visuospatial_score, a.patient_details, a.response_data, a.clinical_notes,
                 a.status, a.demographic_data,
@@ -175,6 +175,7 @@ if ($record) {
     // Exact 2-Column Header Order (Client Name first from dropdown, followed by exact sequence)
     $demographics = [
         'Client Name'             => $patient_name,
+        'Session Number'          => (int) ($record['session_number'] ?? 0) > 0 ? (int) $record['session_number'] : '—',
         'Date'                    => $formatted_date,
         'UHID'                    => $get_demo(['uhid']),
         'Age / Gender'            => $age_gender_combined,

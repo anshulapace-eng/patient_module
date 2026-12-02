@@ -2,6 +2,7 @@
 if (session_status() === PHP_SESSION_NONE) session_start();
 require 'config.php';
 require 'ymrs-assessment-schema.php';
+require_once 'assessment-session.php';
 
 if (!isset($_SESSION['user_login']) || (int)($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
@@ -17,6 +18,7 @@ $action_success = '';
 $action_error = '';
 $records = [];
 $load_error = '';
+$ymrs_schema_ready = $ymrs_schema_ready && assessment_session_ensure_schema($conn, 'ymrs_assessments');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_assessment'])) {
     $token = $_POST['csrf_token'] ?? '';
@@ -51,7 +53,7 @@ function ymrs_records_escape($v)
 }
 
 if ($ymrs_schema_ready) {
-    $sql = "SELECT y.id, y.assessment_date, y.total_score, y.score_data, y.clinical_notes,
+    $sql = "SELECT y.id, y.assessment_date, y.session_number, y.total_score, y.score_data, y.clinical_notes,
                    TRIM(CONCAT(COALESCE(u.first_name,''),' ',COALESCE(NULLIF(u.last_name,'.'),''))) AS patient_name,
                    TRIM(CONCAT(COALESCE(c.first_name,''),' ',COALESCE(NULLIF(c.last_name,'.'),''))) AS clinician_name
             FROM ymrs_assessments y
@@ -524,6 +526,7 @@ require 'layout/base.php';
                                 </td>
                                 <td class="ymrs-patient-name">
                                     <?php echo ymrs_records_escape(trim($r['patient_name']) ?: 'Unknown patient'); ?>
+                                    <br><small>Session #: <?php echo (int) ($r['session_number'] ?? 0) > 0 ? (int) $r['session_number'] : '—'; ?></small>
                                 </td>
                                 <td>
                                     <span class="ymrs-score"><?php echo $sc; ?> / 60</span>

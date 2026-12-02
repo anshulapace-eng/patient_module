@@ -141,6 +141,15 @@ $patient_id = ($patient_id === false) ? 0 : (int) $patient_id;
 if ($is_patient) {
     $patient_id = (int) ($_SESSION['user_id'] ?? 0);
 }
+$session_number_preview = $existing_record && (int) ($existing_record['patient_id'] ?? 0) === $patient_id
+    ? (int) ($existing_record['session_number'] ?? 0)
+    : assessment_session_next_number($conn, 'ace_iii_assessments', $patient_id);
+$session_numbers_by_patient = !$is_patient
+    ? assessment_session_next_numbers($conn, 'ace_iii_assessments')
+    : [];
+if ($session_number_preview === false || $session_numbers_by_patient === false) {
+    $error_msg = 'The session number could not be prepared. Please contact the system administrator.';
+}
 $date_input = isset($_POST['assessment_date']) ? $_POST['assessment_date'] : date('Y-m-d');
 $form_date = is_string($date_input) ? $date_input : date('Y-m-d');
 $details = (isset($_POST['patient_details']) && is_array($_POST['patient_details'])) ? $_POST['patient_details'] : [];
@@ -581,10 +590,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && 
             }
 
             if ($target_record_id > 0) {
+                $record_stmt = $conn->prepare('SELECT patient_id, session_number FROM ace_iii_assessments WHERE id = ? LIMIT 1');
+                $record_stmt->bind_param('i', $target_record_id);
+                $record_stmt->execute();
+                $record_session = $record_stmt->get_result()->fetch_assoc();
+                $record_stmt->close();
+                if ($record_session && (int) $record_session['patient_id'] === $patient_id && (int) $record_session['session_number'] > 0) {
+                    $session_number = (int) $record_session['session_number'];
+                } else {
+                    $session_number = assessment_session_next_number($conn, 'ace_iii_assessments', $patient_id);
+                }
+                if ($session_number === false) {
+                    $error_msg = 'The session number could not be generated. Please try again.';
+                } else {
                 $update = $conn->prepare(
                     'UPDATE ace_iii_assessments
                      SET patient_id = ?, clinician_id = ?, assessment_date = ?, total_score = ?, attention_score = ?,
                          memory_score = ?, fluency_score = ?, language_score = ?, visuospatial_score = ?,
+                         session_number = ?,
                          patient_details = ?, response_data = ?, clinical_notes = ?, status = ?, demographic_data = ?
                      WHERE id = ? LIMIT 1'
                 );
@@ -592,7 +615,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && 
                     error_log('ACE-III update prepare failed: ' . $conn->error);
                     $error_msg = 'The assessment could not be updated. Please try again.';
                 } else {
-                    $update_types = 'iis' . str_repeat('i', 6) . str_repeat('s', 5) . 'i';
+                    $update_types = 'iis' . str_repeat('i', 7) . str_repeat('s', 5) . 'i';
                     $update_params = [
                         $patient_id,
                         $clinician_id,
@@ -603,6 +626,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && 
                         $section_totals['fluency'],
                         $section_totals['language'],
                         $section_totals['visuospatial'],
+                        $session_number,
                         $patient_details_json,
                         $response_data_json,
                         $notes,
@@ -624,21 +648,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && 
                     $update->close();
                     $error_msg = 'The assessment could not be updated. Please try again.';
                 }
+                }
             } else {
+                $session_number = assessment_session_next_number($conn, 'ace_iii_assessments', $patient_id);
+                if ($session_number === false) {
+                    $error_msg = 'The session number could not be generated. Please try again.';
+                } else {
                 $insert = $conn->prepare(
                     'INSERT INTO ace_iii_assessments
-                        (patient_id, clinician_id, assessment_date, total_score, attention_score,
+                        (patient_id, session_number, clinician_id, assessment_date, total_score, attention_score,
                          memory_score, fluency_score, language_score, visuospatial_score,
                          patient_details, response_data, clinical_notes, status, demographic_data)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
                 );
                 if (!$insert) {
                     error_log('ACE-III insert prepare failed: ' . $conn->error);
                     $error_msg = 'The assessment could not be saved. Please try again.';
                 } else {
-                    $insert_types = 'iis' . str_repeat('i', 6) . str_repeat('s', 5);
+                    $insert_types = 'iiis' . str_repeat('i', 6) . str_repeat('s', 5);
                     $insert_params = [
                         $patient_id,
+                        $session_number,
                         $clinician_id,
                         $form_date,
                         $total_score,
@@ -665,6 +695,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && 
                     error_log('ACE-III insert failed: ' . $insert->error);
                     $insert->close();
                     $error_msg = 'The assessment could not be saved. Please try again.';
+                }
                 }
             }
         }
@@ -1051,31 +1082,30 @@ require 'layout/base.php';
         font-weight: 700;
     }
 
-    .ace-demo-grid {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
+    .ace-top-details-body {
+        padding: 20px 22px;
     }
-    .ace-demo-col {
-        padding: 18px 20px;
-    }
-    .ace-demo-col:first-child {
-        border-right: 1px solid var(--ace-soft-border);
-    }
-    .ace-demo-row {
-        display: grid;
-        grid-template-columns: 190px 1fr;
-        align-items: center;
-        gap: 10px;
-        margin-bottom: 12px;
-    }
-    .ace-demo-row:last-child {
-        margin-bottom: 0;
-    }
-    .ace-demo-row label {
-        font-size: 15px;
-        font-weight: 600;
+    .ace-top-details-body .form-label {
+        font-size: 13px;
+        font-weight: 700;
         color: #334155;
-        margin: 0;
+        margin-bottom: 6px;
+    }
+    .ace-top-details-body .form-control,
+    .ace-top-details-body .form-select {
+        border-color: #cbd5e1;
+        border-radius: 8px;
+        font-size: 14px !important;
+        min-height: 41px;
+        padding: 8px 12px;
+    }
+    .ace-top-details-body .form-control:focus,
+    .ace-top-details-body .form-select:focus {
+        border-color: var(--ace-primary);
+        box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
+    }
+    .ace-top-details-body .assessment-demographics-card {
+        margin-bottom: 0;
     }
 
     .ace-page .form-control,
@@ -1621,16 +1651,29 @@ require 'layout/base.php';
         <input type="hidden" name="draft_record_id" id="draft_record_id" value="<?php echo ($edit_record_id > 0 && $existing_record) ? (int) $edit_record_id : (int) ($_POST['draft_record_id'] ?? 0); ?>">
 
         <!-- TOP DEMOGRAPHICS TABLE (PAGE 1 HEADER) -->
+       <!-- TOP DEMOGRAPHICS TABLE (PAGE 1 HEADER) -->
         <section class="ace-paper-box">
-            <div class="ace-demo-grid">
-                <div class="ace-demo-col">
-                    <div class="ace-demo-row">
-                        <label for="patient_id">Name (Patient): *</label>
+            <div class="ace-domain-bar">
+                <span>PATIENT &amp; ASSESSMENT DETAILS</span>
+            </div>
+            <div class="ace-top-details-body">
+                <?php
+                $ace_demographics = is_array($details['_demographics'] ?? null)
+                    ? assessment_demographics_normalize($details['_demographics'])
+                    : assessment_demographics_normalize([]);
+                $ace_demographics['date'] = $form_date;
+                $ace_demographics['filled_by'] = $ace_demographics['filled_by'] ?: $ace_filled_by;
+                ?>
+
+                <!-- Row 1: 3 Columns (Patient, Date, Filled By) | Row 2: Session Number -->
+                <div class="row g-3 mb-2">
+                    <div class="col-12 col-sm-6 col-lg-4">
+                        <label class="form-label" for="patient_id">Name (Patient) <span class="text-danger">*</span></label>
                         <?php if ($is_patient): ?>
                             <input type="hidden" name="patient_id" value="<?php echo (int) $patient_id; ?>">
-                            <input class="form-control form-control-sm" type="text" value="<?php echo ace_iii_escape(trim(($patients[0]['first_name'] ?? '') . ' ' . ($patients[0]['last_name'] ?? '')) ?: ($patients[0]['email'] ?? 'Current Patient')); ?>" readonly>
+                            <input class="form-control bg-light" type="text" value="<?php echo ace_iii_escape(trim(($patients[0]['first_name'] ?? '') . ' ' . ($patients[0]['last_name'] ?? '')) ?: ($patients[0]['email'] ?? 'Current Patient')); ?>" readonly>
                         <?php else: ?>
-                            <select class="form-select form-select-sm" id="patient_id" name="patient_id" required>
+                            <select class="form-select" id="patient_id" name="patient_id" data-placeholder="-- Search & Select Patient --" required>
                                 <option value="">-- Select Patient --</option>
                                 <?php foreach ($patients as $patient): ?>
                                     <option value="<?php echo (int) $patient['id']; ?>" <?php echo $patient_id === (int) $patient['id'] ? 'selected' : ''; ?>>
@@ -1640,25 +1683,33 @@ require 'layout/base.php';
                             </select>
                         <?php endif; ?>
                     </div>
-                </div>
-                <div class="ace-demo-col">
-                    <div class="ace-demo-row">
-                        <label for="assessment_date">Date: *</label>
-                        <input class="form-control form-control-sm" type="date" id="assessment_date" name="assessment_date" value="<?php echo ace_iii_escape($form_date); ?>" required>
+
+                    <div class="col-12 col-sm-6 col-lg-4">
+                        <label class="form-label" for="assessment_date">Assessment Date <span class="text-danger">*</span></label>
+                        <input class="form-control" type="date" id="assessment_date" name="assessment_date" value="<?php echo ace_iii_escape($form_date); ?>" required>
                     </div>
-                    <?php
-                    $ace_demographics = is_array($details['_demographics'] ?? null) ? assessment_demographics_normalize($details['_demographics']) : assessment_demographics_normalize([]);
-                    $ace_demographics['date'] = $form_date;
-                    $ace_demographics['filled_by'] = $ace_demographics['filled_by'] ?: $ace_filled_by;
-                    ?>
-                    <div class="ace-demo-row">
-                        <label for="demographics_filled_by">FILLED BY:</label>
-                        <input class="form-control form-control-sm" id="demographics_filled_by" name="demographics[filled_by]" value="<?php echo ace_iii_escape($ace_demographics['filled_by']); ?>" readonly>
+
+                    <div class="col-12 col-sm-6 col-lg-4">
+                        <label class="form-label" for="demographics_filled_by">Filled By</label>
+                        <input class="form-control bg-light" id="demographics_filled_by" name="demographics[filled_by]" value="<?php echo ace_iii_escape($ace_demographics['filled_by']); ?>" readonly>
+                    </div>
+
+                    <div class="col-12 col-sm-6 col-lg-4">
+                        <?php echo assessment_session_field(
+                            $session_number_preview,
+                            'ace_iii_session_number',
+                            $is_patient ? 'Assigned automatically on save' : 'Select a patient'
+                        ); ?>
                     </div>
                 </div>
+
+                <?php if (!$is_patient): ?>
+                    <?php echo assessment_session_bind_patient_select('patient_id', 'ace_iii_session_number', $session_numbers_by_patient); ?>
+                <?php endif; ?>
+
+                <input type="hidden" name="demographics[date]" id="demographics_date_hidden" value="<?php echo ace_iii_escape($form_date); ?>">
+                <?php echo assessment_demographics_html('demographics', $ace_demographics, ['hide_fields' => ['date', 'client_name', 'filled_by']]); ?>
             </div>
-            <input type="hidden" name="demographics[date]" id="demographics_date_hidden" value="<?php echo ace_iii_escape($form_date); ?>">
-            <?php echo assessment_demographics_html('demographics', $ace_demographics, ['hide_fields' => ['date', 'client_name', 'filled_by']]); ?>
         </section>
 
         <!-- PAGE 1: ATTENTION -->
