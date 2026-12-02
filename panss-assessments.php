@@ -10,7 +10,19 @@ require 'panss-assessment-schema.php';
 require 'assessment-demographics.php';
 require 'assessment-session.php';
 
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
+// URL patient_id & LMS lock detection
+$url_patient_raw = $_GET['patient_id'] ?? ($_POST['url_patient_id'] ?? 0);
+$url_patient_id = filter_var($url_patient_raw, FILTER_VALIDATE_INT);
+$url_patient_id = ($url_patient_id === false || $url_patient_id < 1) ? 0 : (int) $url_patient_id;
+$is_patient_locked = $url_patient_id > 0;
+
+$session_role = (int) ($_SESSION['role'] ?? 0);
+$is_authorized = isset($_SESSION['user_login']) && (
+    $session_role === 1 ||
+    ($is_patient_locked && $session_role === 2)
+);
+
+if (!$is_authorized) {
     header('Location: login.php');
     exit;
 }
@@ -23,11 +35,29 @@ $field_errors = [];
 $score_errors = [];
 $session_numbers_by_patient = [];
 $submitted_scores = is_array($_POST['scores'] ?? null) ? $_POST['scores'] : [];
-$patient_input = $_POST['patient_id'] ?? '';
+
+$assignment_id = filter_var($_POST['assignment_id'] ?? ($_GET['assignment_id'] ?? 0), FILTER_VALIDATE_INT);
+$assignment_id = ($assignment_id === false || $assignment_id < 1) ? 0 : (int) $assignment_id;
+$lms_course_id = filter_var($_POST['course_id'] ?? ($_GET['course_id'] ?? 0), FILTER_VALIDATE_INT);
+$lms_course_id = ($lms_course_id === false || $lms_course_id < 1) ? 0 : (int) $lms_course_id;
+$lms_lesson_id = filter_var($_POST['lesson_id'] ?? ($_GET['lesson_id'] ?? 0), FILTER_VALIDATE_INT);
+$lms_lesson_id = ($lms_lesson_id === false || $lms_lesson_id < 1) ? 0 : (int) $lms_lesson_id;
+
+// Capture return URL (where the form was opened from)
+$return_url = trim((string) ($_POST['return_url'] ?? ($_GET['return_url'] ?? '')));
+if ($return_url === '' && !empty($_SERVER['HTTP_REFERER'])) {
+    $referer = (string) $_SERVER['HTTP_REFERER'];
+    if (stripos($referer, 'panss-assessments.php') === false) {
+        $return_url = $referer;
+    }
+}
+
+$patient_input = $is_patient_locked ? $url_patient_id : ($_POST['patient_id'] ?? '');
 $form_patient_id = is_string($patient_input) || is_int($patient_input)
     ? filter_var($patient_input, FILTER_VALIDATE_INT)
     : false;
-$form_patient_id = $form_patient_id === false ? 0 : (int) $form_patient_id;
+$form_patient_id = ($form_patient_id === false || $form_patient_id < 1) ? 0 : (int) $form_patient_id;
+
 $date_input = $_POST['assessment_date'] ?? date('Y-m-d');
 $form_date = is_string($date_input) ? $date_input : date('Y-m-d');
 $notes_input = $_POST['clinical_notes'] ?? '';
@@ -43,6 +73,15 @@ if (!isset($_SESSION['panss_csrf_token'])) {
 if (isset($_SESSION['panss_form_success'])) {
     $success_msg = (string) $_SESSION['panss_form_success'];
     unset($_SESSION['panss_form_success']);
+}
+
+// Check if showing LMS submission confirmation view
+$show_submitted_view = false;
+$submitted_info = null;
+if (isset($_GET['submitted']) && $_GET['submitted'] === '1' && !empty($_SESSION['panss_lms_submitted'])) {
+    $show_submitted_view = true;
+    $submitted_info = $_SESSION['panss_lms_submitted'];
+    unset($_SESSION['panss_lms_submitted']);
 }
 
 $schema_ready = $panss_schema_ready;
@@ -158,45 +197,78 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_panss']) && $s
         $session_number = assessment_session_next_number($conn, 'panss_assessments', $form_patient_id);
         $score_data = json_encode($scores);
         $clinician_id = (int) ($_SESSION['user_id'] ?? 0);
-        $demographic_json = json_encode($demographics, JSON_UNESCAPED_UNICODE);
+        $demographic_json = $is_patient_locked ? null : json_encode($demographics, JSON_UNESCAPED_UNICODE);
+        $assignment_id_db = $assignment_id > 0 ? $assignment_id : null;
+        $lms_course_id_db = $lms_course_id > 0 ? $lms_course_id : null;
+        $lms_lesson_id_db = $lms_lesson_id > 0 ? $lms_lesson_id : null;
+        $filled_by_type = ($session_role === 2) ? 'patient' : 'clinician';
+
         if ($session_number === false) {
             $error_msg = 'The session number could not be generated. Please try again.';
         } else {
-        $insert_stmt = $conn->prepare(
-            'INSERT INTO panss_assessments
-                (patient_id, session_number, clinician_id, assessment_date, positive_score, negative_score,
-                 general_score, composite_score, score_data, clinical_notes, demographic_data)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-        );
-        if (!$insert_stmt) {
-            error_log('PANSS insert prepare failed: ' . $conn->error);
-            $error_msg = 'The assessment could not be saved. Please try again.';
-        } else {
-            $insert_stmt->bind_param(
-                'iiisiiiisss',
-                $form_patient_id,
-                $session_number,
-                $clinician_id,
-                $form_date,
-                $positive_score,
-                $negative_score,
-                $general_score,
-                $composite_score,
-                $score_data,
-                $form_notes,
-                $demographic_json
+            $insert_stmt = $conn->prepare(
+                'INSERT INTO panss_assessments
+                    (patient_id, session_number, clinician_id, assessment_date, positive_score, negative_score,
+                     general_score, composite_score, score_data, clinical_notes, demographic_data,
+                     assignment_id, course_id, lesson_id, filled_by_type)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
             );
-            if ($insert_stmt->execute()) {
-                $saved_record_id = (int) $insert_stmt->insert_id;
+            if (!$insert_stmt) {
+                error_log('PANSS insert prepare failed: ' . $conn->error);
+                $error_msg = 'The assessment could not be saved. Please try again.';
+            } else {
+                $insert_stmt->bind_param(
+                    'iiisiiiisssiiis',
+                    $form_patient_id,
+                    $session_number,
+                    $clinician_id,
+                    $form_date,
+                    $positive_score,
+                    $negative_score,
+                    $general_score,
+                    $composite_score,
+                    $score_data,
+                    $form_notes,
+                    $demographic_json,
+                    $assignment_id_db,
+                    $lms_course_id_db,
+                    $lms_lesson_id_db,
+                    $filled_by_type
+                );
+                if ($insert_stmt->execute()) {
+                    $saved_record_id = (int) $insert_stmt->insert_id;
+                    $insert_stmt->close();
+                    $_SESSION['panss_csrf_token'] = bin2hex(random_bytes(32));
+
+                    if ($is_patient_locked) {
+                        if ($lms_lesson_id > 0) {
+                            $prog_stmt = $conn->prepare(
+                                'UPDATE patient_progress
+                                 SET status = 2, watch_percentage = 100, completed_at = NOW()
+                                 WHERE patient_id = ? AND lesson_id = ?'
+                            );
+                            if ($prog_stmt) {
+                                $prog_stmt->bind_param('ii', $form_patient_id, $lms_lesson_id);
+                                $prog_stmt->execute();
+                                $prog_stmt->close();
+                            }
+                        }
+                        $_SESSION['panss_lms_submitted'] = [
+                            'return_url' => $return_url,
+                            'assessment_date' => $form_date,
+                            'session_number' => $session_number,
+                        ];
+                        header('Location: panss-assessments.php?submitted=1&patient_id=' . $form_patient_id);
+                        exit;
+                    }
+
+                    header('Location: panss-assessment-score.php?id=' . $saved_record_id);
+                    exit;
+                }
+                error_log('PANSS insert failed: ' . $insert_stmt->error);
                 $insert_stmt->close();
-                $_SESSION['panss_csrf_token'] = bin2hex(random_bytes(32));
-                header('Location: panss-assessment-score.php?id=' . $saved_record_id);
-                exit;
+                $error_msg = 'The assessment could not be saved. Please try again.';
             }
-            error_log('PANSS insert failed: ' . $insert_stmt->error);
-            $insert_stmt->close();
-            $error_msg = 'The assessment could not be saved. Please try again.';
-        }
         }
     }
 }
@@ -235,6 +307,64 @@ require 'layout/base.php';
 
     .panss-page [hidden] {
         display: none !important;
+    }
+
+    /* Locked Field Styling (Not-Allowed Cursor) */
+    .is-locked-field,
+    .is-locked-field *,
+    .is-locked-field:disabled,
+    .is-locked-field + .select2-container,
+    .is-locked-field + .select2-container .select2-selection,
+    .is-locked-field + .select2-container .select2-selection__rendered {
+        cursor: not-allowed !important;
+        user-select: none;
+    }
+
+    .is-locked-field:not(.session-lock-wrap),
+    .is-locked-field:disabled {
+        background-color: #f1f5f9 !important;
+        color: #475569 !important;
+        opacity: 0.9;
+    }
+
+    /* Submitted Confirmation Card */
+    .panss-submitted-card {
+        max-width: 620px;
+        margin: 48px auto;
+        background: #fff;
+        border: 1px solid var(--pf-border);
+        border-top: 4px solid var(--pf-primary);
+        border-radius: 16px;
+        padding: 40px 32px;
+        text-align: center;
+        box-shadow: var(--pf-shadow);
+    }
+
+    .panss-submitted-icon {
+        width: 72px;
+        height: 72px;
+        margin: 0 auto 20px;
+        border-radius: 50%;
+        background: #dcfce7;
+        color: #15803d;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 34px;
+    }
+
+    .panss-submitted-card h2 {
+        margin: 0 0 10px;
+        font-size: 22px;
+        font-weight: 800;
+        color: var(--pf-text);
+    }
+
+    .panss-submitted-card p {
+        margin: 0 0 26px;
+        color: var(--pf-muted);
+        font-size: 14px;
+        line-height: 1.6;
     }
 
     /* Header Banner */
@@ -734,12 +864,14 @@ require 'layout/base.php';
         font-size: 13.5px;
         border-radius: 9px;
         cursor: pointer;
+        text-decoration: none;
         transition: all 0.16s ease;
     }
 
     .panss-btn-primary:hover:not(:disabled) {
         background: var(--pf-primary-dark);
         border-color: var(--pf-primary-dark);
+        color: #fff;
         transform: translateY(-1px);
     }
 
@@ -755,12 +887,14 @@ require 'layout/base.php';
         font-size: 13.5px;
         border-radius: 9px;
         cursor: pointer;
+        text-decoration: none;
         transition: all 0.16s ease;
     }
 
     .panss-btn-secondary:hover {
         background: #f8fafc;
         border-color: #94a3b8;
+        color: #0f172a;
     }
 
     /* Sticky Live Score Bar */
@@ -850,6 +984,30 @@ require 'layout/base.php';
 </style>
 
 <div class="panss-page">
+    <?php if ($show_submitted_view): ?>
+        <?php $back_href = !empty($submitted_info['return_url']) ? $submitted_info['return_url'] : ''; ?>
+        <div class="panss-submitted-card">
+            <div class="panss-submitted-icon">
+                <i class="fa-solid fa-check"></i>
+            </div>
+            <h2>PANSS Assessment Submitted Successfully!</h2>
+            <p>
+                Your PANSS assessment form has been recorded successfully.
+                <?php if (!empty($submitted_info['session_number'])): ?>
+                    <br><strong>Session #<?php echo (int) $submitted_info['session_number']; ?></strong>
+                <?php endif; ?>
+            </p>
+            <?php if ($back_href !== ''): ?>
+                <a href="<?php echo panss_form_escape($back_href); ?>" class="panss-btn-primary">
+                    <i class="fa-solid fa-arrow-left"></i> Back to Previous Page
+                </a>
+            <?php else: ?>
+                <button type="button" onclick="window.history.go(-2);" class="panss-btn-primary">
+                    <i class="fa-solid fa-arrow-left"></i> Back to Previous Page
+                </button>
+            <?php endif; ?>
+        </div>
+    <?php else: ?>
     <!-- Header Banner -->
     <header class="panss-header">
         <div>
@@ -863,9 +1021,15 @@ require 'layout/base.php';
             <div class="panss-progress-pill" aria-live="polite">
                 Progress: <strong id="overallRatedCount">0</strong> / 30
             </div>
-            <a class="panss-link" href="panss-assessment-records.php">
-                <i class="bi bi-table" aria-hidden="true"></i> View Records
-            </a>
+            <?php if (!$is_patient_locked): ?>
+                <a class="panss-link" href="panss-assessment-records.php">
+                    <i class="bi bi-table" aria-hidden="true"></i> View Records
+                </a>
+            <?php elseif ($return_url !== ''): ?>
+                <a class="panss-link" href="<?php echo panss_form_escape($return_url); ?>">
+                    <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back
+                </a>
+            <?php endif; ?>
         </div>
     </header>
 
@@ -891,8 +1055,26 @@ require 'layout/base.php';
         </div>
     <?php endif; ?>
 
-    <form method="post" action="panss-assessments.php" id="panssForm" novalidate>
+    <?php
+    $panss_action_params = array_filter([
+        'patient_id' => $is_patient_locked ? $url_patient_id : null,
+        'assignment_id' => $assignment_id > 0 ? $assignment_id : null,
+        'course_id' => $lms_course_id > 0 ? $lms_course_id : null,
+        'lesson_id' => $lms_lesson_id > 0 ? $lms_lesson_id : null,
+    ]);
+    $panss_form_action = 'panss-assessments.php' . (!empty($panss_action_params) ? '?' . http_build_query($panss_action_params) : '');
+    ?>
+    <form method="post" action="<?php echo panss_form_escape($panss_form_action); ?>" id="panssForm" novalidate>
         <input type="hidden" name="csrf_token" value="<?php echo panss_form_escape($_SESSION['panss_csrf_token']); ?>">
+        <?php if ($is_patient_locked): ?>
+            <input type="hidden" name="url_patient_id" value="<?php echo (int) $url_patient_id; ?>">
+            <input type="hidden" name="patient_id" value="<?php echo (int) $form_patient_id; ?>">
+            <input type="hidden" name="assessment_date" value="<?php echo panss_form_escape($form_date); ?>">
+            <input type="hidden" name="assignment_id" value="<?php echo (int) $assignment_id; ?>">
+            <input type="hidden" name="course_id" value="<?php echo (int) $lms_course_id; ?>">
+            <input type="hidden" name="lesson_id" value="<?php echo (int) $lms_lesson_id; ?>">
+            <input type="hidden" name="return_url" value="<?php echo panss_form_escape($return_url); ?>">
+        <?php endif; ?>
 
         <!-- Patient & Assessment Details -->
         <section class="panss-card" id="topDetailsPanel">
@@ -903,7 +1085,7 @@ require 'layout/base.php';
                 <div class="panss-meta">
                     <div class="panss-field<?php echo isset($field_errors['patient_id']) ? ' has-error' : ''; ?>" id="patient_idField">
                         <label for="patient_id">Client Name <span class="text-danger">*</span></label>
-                        <select class="form-select" id="patient_id" name="patient_id" data-placeholder="-- Search & Select Patient --" required aria-describedby="error_patient_id">
+                        <select class="form-select<?php echo $is_patient_locked ? ' is-locked-field' : ''; ?>" id="patient_id" <?php echo $is_patient_locked ? 'disabled title="Patient is locked from link"' : 'name="patient_id"'; ?> data-placeholder="-- Search & Select Patient --" required aria-describedby="error_patient_id">
                             <option value="">-- Select Patient --</option>
                             <?php foreach ($patients as $patient): ?>
                                 <?php
@@ -919,20 +1101,22 @@ require 'layout/base.php';
                     </div>
                     <div class="panss-field<?php echo isset($field_errors['assessment_date']) ? ' has-error' : ''; ?>" id="assessment_dateField">
                         <label for="assessment_date">Assessment Date <span class="text-danger">*</span></label>
-                        <input class="form-control" type="date" id="assessment_date" name="assessment_date" value="<?php echo panss_form_escape($form_date); ?>" required aria-describedby="error_assessment_date">
+                        <input class="form-control<?php echo $is_patient_locked ? ' is-locked-field' : ''; ?>" type="date" id="assessment_date" <?php echo $is_patient_locked ? 'disabled' : 'name="assessment_date"'; ?> value="<?php echo panss_form_escape($form_date); ?>" required aria-describedby="error_assessment_date">
                         <small class="panss-field-error" id="error_assessment_date" role="alert" <?php echo isset($field_errors['assessment_date']) ? '' : 'hidden'; ?>><?php echo panss_form_escape($field_errors['assessment_date'] ?? ''); ?></small>
                     </div>
                     <div class="panss-field">
                         <label for="clinician_name">Evaluating Clinician</label>
-                        <input class="form-control bg-light" type="text" id="clinician_name" value="<?php echo panss_form_escape($clinician_name); ?>" readonly>
+                        <input class="form-control bg-light<?php echo $is_patient_locked ? ' is-locked-field' : ''; ?>" type="text" id="clinician_name" value="<?php echo panss_form_escape($clinician_name); ?>" readonly <?php echo $is_patient_locked ? 'disabled' : ''; ?>>
                     </div>
-                    <div class="panss-field">
+                    <div class="panss-field<?php echo $is_patient_locked ? ' session-lock-wrap is-locked-field' : ''; ?>">
                         <?php echo assessment_session_field($session_number_preview, 'panss_session_number'); ?>
                     </div>
                     <?php echo assessment_session_bind_patient_select('patient_id', 'panss_session_number', $session_numbers_by_patient); ?>
                 </div>
 
-                <?php echo assessment_demographics_html('demographics', $demographics, ['hide_fields' => ['date', 'client_name']]); ?>
+                <?php if (!$is_patient_locked): ?>
+                    <?php echo assessment_demographics_html('demographics', $demographics, ['hide_fields' => ['date', 'client_name']]); ?>
+                <?php endif; ?>
             </div>
         </section>
 
@@ -1105,8 +1289,10 @@ require 'layout/base.php';
             <div class="panss-sticky-comp">Composite: <span id="stickyComp">0</span></div>
         </div>
     </form>
+    <?php endif; ?>
 </div>
 
+<?php if (!$show_submitted_view): ?>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     var successToast = document.getElementById('panssSuccessToast');
@@ -1314,7 +1500,6 @@ document.addEventListener('DOMContentLoaded', function () {
         var compStr = composite > 0 ? '+' + composite : String(composite);
         document.getElementById('compositeTotal').textContent = compStr;
 
-        // Update sticky bar & progress indicators
         var stickyP = document.getElementById('stickyP');
         var stickyN = document.getElementById('stickyN');
         var stickyG = document.getElementById('stickyG');
@@ -1369,7 +1554,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var hasErrors = false;
         var firstTopErrorControl = null;
 
-        if (patientSelect.value === '') {
+        if (!patientSelect.disabled && patientSelect.value === '') {
             setFieldError('patient_id', 'Please select a patient.');
             hasErrors = true;
             firstTopErrorControl = patientSelect;
@@ -1377,7 +1562,7 @@ document.addEventListener('DOMContentLoaded', function () {
             setFieldError('patient_id', '');
         }
 
-        if (assessmentDate.value === '' || !assessmentDate.validity.valid) {
+        if (!assessmentDate.disabled && (assessmentDate.value === '' || !assessmentDate.validity.valid)) {
             setFieldError('assessment_date', 'Please enter a valid assessment date.');
             hasErrors = true;
             if (!firstTopErrorControl) firstTopErrorControl = assessmentDate;
@@ -1427,4 +1612,5 @@ document.addEventListener('DOMContentLoaded', function () {
     updateTabAccessibility();
 });
 </script>
+<?php endif; ?>
 <?php require 'layout/footer.php'; ?>
