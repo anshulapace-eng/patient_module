@@ -1,0 +1,12 @@
+RewriteEngine On
+
+# Redirect direct PHP requests to their clean URL without changing the method or query string.
+RewriteCond %{THE_REQUEST} \s/+[^?\s]*\.php(?:[?\s]) [NC]
+RewriteCond %{REQUEST_URI} ^(.+)\.php$ [NC]
+RewriteRule ^ %1 [R=308,L,NE]
+
+# Serve matching PHP files for extensionless URLs.
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteCond %{REQUEST_FILENAME}.php -f
+RewriteRule ^ %{REQUEST_URI}.php [L]

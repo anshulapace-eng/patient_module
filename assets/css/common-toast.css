@@ -1,0 +1,103 @@
+.app-toast-container {
+    position: fixed;
+    top: 14px;
+    right: 14px;
+    z-index: 9999;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+    pointer-events: none;
+}
+
+.app-toast,
+.app-toast-success,
+.app-toast-error,
+.app-toast-warning {
+    position: relative;
+    pointer-events: auto;
+    display: flex;
+    width: 360px !important;
+    max-width: calc(100vw - 28px) !important;
+    align-items: center;
+    gap: 10px !important;
+    overflow: hidden;
+    padding: 8px 14px 10px 12px !important;
+    border-radius: 8px !important;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16);
+    opacity: 1;
+    transform: translateY(0);
+    transition: opacity 0.25s ease, transform 0.25s ease;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.35 !important;
+}
+
+.app-toast-success {
+    background: #14c38e;
+    color: #1e293b;
+}
+
+.app-toast-error {
+    background: #dc2626;
+    color: #ffffff;
+}
+
+.app-toast-warning {
+    background: #f59e0b;
+    color: #1f2937;
+}
+
+.app-toast.is-hiding {
+    opacity: 0;
+    transform: translateY(-8px);
+}
+
+.app-toast-icon {
+    display: grid;
+    width: 26px !important;
+    height: 26px !important;
+    flex: 0 0 26px !important;
+    place-items: center;
+    border: 2px solid #ffffff !important;
+    border-radius: 50%;
+    color: #ffffff;
+    font-size: 11px !important;
+}
+
+.app-toast-copy {
+    display: block;
+    min-width: 0;
+}
+
+.app-toast-title {
+    font-size: 13.5px !important;
+    font-weight: 700 !important;
+    margin-right: 5px !important;
+}
+
+.app-toast-message {
+    font-size: 13px !important;
+    font-weight: 400 !important;
+    margin: 0 !important;
+}
+
+.app-toast-progress {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    height: 3px;
+    background: rgba(0, 0, 0, 0.22);
+    transform: scaleX(1);
+    transform-origin: left;
+    animation: app-toast-shrink var(--toast-duration, 2500ms) linear forwards;
+}
+
+@keyframes app-toast-shrink {
+    from {
+        transform: scaleX(1);
+    }
+    to {
+        transform: scaleX(0);
+    }
+}
