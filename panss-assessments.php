@@ -9,6 +9,7 @@ require 'panss-assessment-items.php';
 require 'panss-assessment-schema.php';
 require 'assessment-demographics.php';
 require 'assessment-session.php';
+require_once 'includes/toast-helper.php';
 
 // URL patient_id & LMS lock detection
 $url_patient_raw = $_GET['patient_id'] ?? ($_POST['url_patient_id'] ?? 0);
@@ -31,6 +32,7 @@ if (!$is_authorized) {
 $page_title = 'PANSS Assessment - Vimhans Academic';
 $patients = [];
 $success_msg = '';
+$redirect_url = '';
 $error_msg = '';
 $field_errors = [];
 $score_errors = [];
@@ -259,16 +261,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_panss']) && $s
                             'assessment_date' => $form_date,
                             'session_number' => $session_number,
                         ];
-                        header('Location: panss-assessments.php?submitted=1&patient_id=' . $form_patient_id);
-                        exit;
+                        $success_msg = 'PANSS assessment submitted!';
+                        $redirect_url = $return_url !== ''
+                            ? $return_url
+                            : 'panss-assessments.php?submitted=1&patient_id=' . $form_patient_id;
+                    } else {
+                        $success_msg = 'PANSS assessment saved!';
+                        $redirect_url = 'panss-assessment-score.php?id=' . $saved_record_id;
                     }
-
-                    header('Location: panss-assessment-score.php?id=' . $saved_record_id);
-                    exit;
+                } else {
+                    error_log('PANSS insert failed: ' . $insert_stmt->error);
+                    $insert_stmt->close();
+                    $error_msg = 'The assessment could not be saved. Please try again.';
                 }
-                error_log('PANSS insert failed: ' . $insert_stmt->error);
-                $insert_stmt->close();
-                $error_msg = 'The assessment could not be saved. Please try again.';
             }
         }
     }
@@ -293,737 +298,25 @@ if ($is_patient_view):
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="assets/css/common-toast.css?v=2">
+    <link rel="stylesheet" href="assets/css/panss-assessments.css">
+    <script src="assets/js/common-toast.js" defer></script>
 </head>
 <body class="bg-light patient-standalone-mode">
 <?php
 else:
     require 'layout/base.php';
+    echo '<link rel="stylesheet" href="assets/css/panss-assessments.css">';
 endif;
+
+// Render Common Toast Notification
+if ($success_msg !== '') {
+    render_app_toast('success', $success_msg, $redirect_url, 2500);
+}
+if ($error_msg !== '') {
+    render_app_toast('error', $error_msg, '', 3500);
+}
 ?>
-<style>
-    :root {
-        --pf-primary: #0f766e;
-        --pf-primary-dark: #115e59;
-        --pf-primary-soft: #f0fdfa;
-        --pf-primary-border: #99f6e4;
-        --pf-border: #e2e8f0;
-        --pf-border-soft: #f1f5f9;
-        --pf-text: #0f172a;
-        --pf-muted: #64748b;
-        --pf-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.06), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
-    }
-
-    /* Hide sidebar and header/navbar when patient opens the form */
-    body.patient-standalone-mode .sidebar,
-    body.patient-standalone-mode .admin-sidebar,
-    body.patient-standalone-mode .left-sidebar,
-    body.patient-standalone-mode #sidebar,
-    body.patient-standalone-mode #accordionSidebar,
-    body.patient-standalone-mode .navbar,
-    body.patient-standalone-mode .admin-navbar,
-    body.patient-standalone-mode .topbar,
-    body.patient-standalone-mode .main-header,
-    body.patient-standalone-mode .sidebar-backdrop,
-    body.patient-standalone-mode footer,
-    body.patient-standalone-mode .admin-footer {
-        display: none !important;
-    }
-
-    body.patient-standalone-mode .main-content,
-    body.patient-standalone-mode .content-wrapper,
-    body.patient-standalone-mode #content-wrapper,
-    body.patient-standalone-mode .page-wrapper {
-        margin: 0 !important;
-        padding: 0 !important;
-        width: 100% !important;
-        max-width: 100% !important;
-    }
-
-    .panss-page {
-        max-width: 1160px;
-        margin: 0 auto;
-        padding: 24px 16px 48px;
-        color: var(--pf-text);
-        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    }
-
-    .panss-page [hidden] {
-        display: none !important;
-    }
-
-    /* Locked Field Styling (Not-Allowed Cursor) */
-    .is-locked-field,
-    .is-locked-field *,
-    .is-locked-field:disabled,
-    .is-locked-field + .select2-container,
-    .is-locked-field + .select2-container .select2-selection,
-    .is-locked-field + .select2-container .select2-selection__rendered {
-        cursor: not-allowed !important;
-        user-select: none;
-    }
-
-    .is-locked-field:not(.session-lock-wrap),
-    .is-locked-field:disabled {
-        background-color: #f1f5f9 !important;
-        color: #475569 !important;
-        opacity: 0.9;
-    }
-
-    /* Submitted Confirmation Card */
-    .panss-submitted-card {
-        max-width: 620px;
-        margin: 48px auto;
-        background: #fff;
-        border: 1px solid var(--pf-border);
-        border-top: 4px solid var(--pf-primary);
-        border-radius: 16px;
-        padding: 40px 32px;
-        text-align: center;
-        box-shadow: var(--pf-shadow);
-    }
-
-    .panss-submitted-icon {
-        width: 72px;
-        height: 72px;
-        margin: 0 auto 20px;
-        border-radius: 50%;
-        background: #dcfce7;
-        color: #15803d;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 34px;
-    }
-
-    .panss-submitted-card h2 {
-        margin: 0 0 10px;
-        font-size: 22px;
-        font-weight: 800;
-        color: var(--pf-text);
-    }
-
-    .panss-submitted-card p {
-        margin: 0 0 26px;
-        color: var(--pf-muted);
-        font-size: 14px;
-        line-height: 1.6;
-    }
-
-    /* Header Banner */
-    .panss-header {
-        background: #fff;
-        border: 1px solid var(--pf-border);
-        border-top: 4px solid var(--pf-primary);
-        border-radius: 14px;
-        padding: 20px 24px;
-        margin-bottom: 20px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 18px;
-        box-shadow: var(--pf-shadow);
-    }
-
-    .panss-eyebrow {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 3px 10px;
-        border-radius: 999px;
-        background: var(--pf-primary-soft);
-        color: var(--pf-primary);
-        border: 1px solid var(--pf-primary-border);
-        font-size: 10.5px;
-        font-weight: 800;
-        text-transform: uppercase;
-        letter-spacing: 0.07em;
-        margin-bottom: 8px;
-    }
-
-    .panss-header h1 {
-        margin: 0;
-        font-size: 22px;
-        font-weight: 800;
-        letter-spacing: -0.01em;
-        color: var(--pf-text);
-    }
-
-    .panss-header p {
-        margin: 4px 0 0;
-        color: var(--pf-muted);
-        font-size: 13px;
-    }
-
-    .panss-header-right {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        flex-shrink: 0;
-    }
-
-    .panss-progress-pill {
-        padding: 8px 14px;
-        border-radius: 9px;
-        background: #f8fafc;
-        border: 1px solid var(--pf-border);
-        font-size: 12.5px;
-        font-weight: 700;
-        color: #334155;
-        white-space: nowrap;
-    }
-
-    .panss-progress-pill strong {
-        color: var(--pf-primary);
-    }
-
-    .panss-link {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 9px 15px;
-        border: 1px solid #cbd5e1;
-        border-radius: 9px;
-        background: #fff;
-        color: #334155;
-        text-decoration: none;
-        font-size: 13px;
-        font-weight: 700;
-        transition: all 0.16s ease;
-        white-space: nowrap;
-    }
-
-    .panss-link:hover {
-        background: var(--pf-primary);
-        border-color: var(--pf-primary);
-        color: #fff;
-    }
-
-    /* Toast */
-    .panss-toast {
-        position: fixed;
-        top: 18px;
-        right: 18px;
-        z-index: 1100;
-        display: flex;
-        width: min(380px, calc(100vw - 36px));
-        align-items: center;
-        gap: 12px;
-        overflow: hidden;
-        padding: 13px 16px;
-        border-radius: 10px;
-        color: #fff;
-        box-shadow: 0 10px 25px rgba(15, 23, 42, 0.22);
-        opacity: 1;
-        transform: translateY(0);
-        transition: opacity 0.25s ease, transform 0.25s ease;
-    }
-
-    .panss-toast-success { background: var(--pf-primary); }
-    .panss-toast-error { background: #dc2626; }
-    .panss-toast.is-hiding { opacity: 0; transform: translateY(-8px); }
-
-    .panss-toast-icon {
-        display: grid;
-        width: 34px;
-        height: 34px;
-        flex: 0 0 34px;
-        place-items: center;
-        border: 2px solid rgba(255, 255, 255, 0.85);
-        border-radius: 50%;
-        font-size: 15px;
-    }
-
-    .panss-toast-copy { min-width: 0; }
-    .panss-toast-title { margin-right: 6px; font-size: 14px; font-weight: 800; }
-    .panss-toast-message { font-size: 12.5px; }
-
-    .panss-toast-progress {
-        position: absolute;
-        right: 0;
-        bottom: 0;
-        left: 0;
-        height: 3px;
-        background: rgba(255, 255, 255, 0.4);
-        transform: scaleX(0);
-        transform-origin: left;
-        animation: panss-toast-progress 3s linear forwards;
-    }
-
-    @keyframes panss-toast-progress {
-        to { transform: scaleX(1); }
-    }
-
-    /* Section Cards */
-    .panss-card {
-        background: #fff;
-        border: 1px solid var(--pf-border);
-        border-radius: 14px;
-        margin-bottom: 20px;
-        box-shadow: var(--pf-shadow);
-        overflow: hidden;
-    }
-
-    .panss-card-head {
-        background: linear-gradient(to right, #f8fafc, #f1f5f9);
-        border-bottom: 1px solid var(--pf-border);
-        border-left: 4px solid var(--pf-primary);
-        padding: 13px 20px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 12px;
-    }
-
-    .panss-card-head h2 {
-        margin: 0;
-        font-size: 13.5px;
-        font-weight: 800;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: var(--pf-text);
-    }
-
-    .panss-card-body {
-        padding: 20px 22px;
-    }
-
-    .panss-range {
-        padding: 4px 11px;
-        border-radius: 999px;
-        background: var(--pf-primary-soft);
-        color: var(--pf-primary);
-        border: 1px solid var(--pf-primary-border);
-        font-size: 11.5px;
-        font-weight: 800;
-        white-space: nowrap;
-    }
-
-    /* Meta Form Grid */
-    .panss-meta {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 16px;
-        margin-bottom: 10px;
-    }
-
-    .panss-field label {
-        display: block;
-        margin-bottom: 6px;
-        color: #334155;
-        font-size: 12.5px;
-        font-weight: 700;
-    }
-
-    .panss-field .form-control,
-    .panss-field .form-select {
-        min-height: 40px;
-        border-color: #cbd5e1;
-        border-radius: 8px;
-        font-size: 13.5px;
-        transition: border-color 0.15s ease, box-shadow 0.15s ease;
-    }
-
-    .panss-field .form-control:focus,
-    .panss-field .form-select:focus {
-        border-color: var(--pf-primary);
-        box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
-    }
-
-    .panss-field.has-error .form-control,
-    .panss-field.has-error .form-select,
-    .panss-rating.has-error {
-        border-color: #dc2626 !important;
-        box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14) !important;
-    }
-
-    .panss-field-error,
-    .panss-item-error {
-        display: block;
-        margin-top: 5px;
-        color: #dc2626;
-        font-size: 11.5px;
-        font-weight: 700;
-    }
-
-    /* Info Banner */
-    .panss-note {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 12px 16px;
-        border: 1px solid var(--pf-primary-border);
-        border-left: 4px solid var(--pf-primary);
-        border-radius: 10px;
-        background: var(--pf-primary-soft);
-        color: #115e59;
-        font-size: 12.5px;
-        font-weight: 600;
-        margin-bottom: 20px;
-    }
-
-    /* 4-Step Interactive Stepper */
-    .panss-tabs {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 10px;
-        margin-bottom: 20px;
-    }
-
-    .panss-tab-btn {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 12px 14px;
-        border: 1.5px solid var(--pf-border);
-        border-radius: 12px;
-        background: #fff;
-        color: #475569;
-        text-align: left;
-        cursor: pointer;
-        transition: all 0.16s ease;
-        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
-    }
-
-    .panss-tab-btn:hover:not(:disabled) {
-        border-color: #94a3b8;
-        transform: translateY(-1px);
-    }
-
-    .panss-tab-btn.active {
-        border-color: var(--pf-primary);
-        background: var(--pf-primary-soft);
-        color: var(--pf-text);
-        box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.1);
-    }
-
-    .panss-tab-btn:disabled {
-        opacity: 0.55;
-        cursor: not-allowed;
-        background: #f8fafc;
-    }
-
-    .step-num {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 28px;
-        height: 28px;
-        border-radius: 8px;
-        background: #f1f5f9;
-        color: #475569;
-        font-size: 12px;
-        font-weight: 800;
-        flex-shrink: 0;
-    }
-
-    .panss-tab-btn.active .step-num,
-    .panss-tab-btn.is-done .step-num {
-        background: var(--pf-primary);
-        color: #fff;
-    }
-
-    .step-copy {
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-    }
-
-    .step-title {
-        font-size: 13px;
-        font-weight: 800;
-        line-height: 1.2;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-
-    .step-sub {
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--pf-muted);
-        margin-top: 2px;
-    }
-
-    /* Section Progress Strip */
-    .section-progress-track {
-        height: 4px;
-        background: #e2e8f0;
-        width: 100%;
-    }
-
-    .section-progress-fill {
-        height: 100%;
-        width: 0%;
-        background: var(--pf-primary);
-        transition: width 0.25s ease;
-    }
-
-    /* Rating Table */
-    .panss-table {
-        width: 100%;
-        border-collapse: collapse;
-    }
-
-    .panss-table thead th {
-        background: #f8fafc;
-        color: #475569;
-        font-size: 11px;
-        font-weight: 800;
-        letter-spacing: 0.04em;
-        text-transform: uppercase;
-        padding: 12px 18px;
-        border-bottom: 1px solid var(--pf-border);
-        text-align: left;
-    }
-
-    .panss-table tbody tr {
-        transition: background-color 0.15s ease;
-    }
-
-    .panss-table tbody tr:hover {
-        background: #f8fafc;
-    }
-
-    .panss-table tbody tr.is-rated {
-        background: #fcfefd;
-    }
-
-    .panss-table tbody td {
-        padding: 12px 18px;
-        border-bottom: 1px solid var(--pf-border-soft);
-        font-size: 13.5px;
-        vertical-align: middle;
-    }
-
-    .panss-table tbody tr:last-child td {
-        border-bottom: 0;
-    }
-
-    .panss-item-row.has-error {
-        background: #fef2f2;
-    }
-
-    .panss-item-code {
-        display: inline-flex;
-        min-width: 38px;
-        justify-content: center;
-        padding: 4px 8px;
-        border-radius: 7px;
-        background: #f1f5f9;
-        color: #334155;
-        font-weight: 800;
-        font-size: 12px;
-    }
-
-    tr.is-rated .panss-item-code {
-        background: var(--pf-primary);
-        color: #fff;
-    }
-
-    .panss-table select {
-        width: 100%;
-        max-width: 240px;
-        height: 38px;
-        padding: 6px 32px 6px 12px;
-        font-size: 13px;
-        font-weight: 600;
-        border-radius: 8px;
-        border: 1.5px solid #cbd5e1;
-        background-color: #fff;
-        transition: all 0.15s ease;
-    }
-
-    .panss-table select:focus {
-        border-color: var(--pf-primary);
-        box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
-    }
-
-    tr.is-rated select {
-        border-color: #5eead4;
-        background-color: var(--pf-primary-soft);
-        color: #0f766e;
-    }
-
-    /* Summary KPI Cards */
-    .panss-score-grid {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 14px;
-    }
-
-    .panss-score-chip {
-        padding: 16px 18px;
-        border: 1px solid var(--pf-border);
-        border-top: 3px solid var(--chip-accent, var(--pf-primary));
-        border-radius: 12px;
-        background: #f8fafc;
-    }
-
-    .panss-score-chip span {
-        display: block;
-        color: var(--pf-muted);
-        font-size: 11px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-    }
-
-    .panss-score-chip strong {
-        display: block;
-        margin-top: 6px;
-        color: var(--pf-text);
-        font-size: 26px;
-        font-weight: 800;
-        line-height: 1;
-    }
-
-    .panss-score-chip small {
-        display: block;
-        margin-top: 5px;
-        font-size: 11px;
-        color: var(--pf-muted);
-    }
-
-    /* Step Actions */
-    .panss-actions {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 12px;
-        margin-top: 16px;
-        margin-bottom: 20px;
-    }
-
-    .panss-btn-primary {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        background: var(--pf-primary);
-        border: 1px solid var(--pf-primary);
-        color: #fff;
-        padding: 10px 22px;
-        font-weight: 700;
-        font-size: 13.5px;
-        border-radius: 9px;
-        cursor: pointer;
-        text-decoration: none;
-        transition: all 0.16s ease;
-    }
-
-    .panss-btn-primary:hover:not(:disabled) {
-        background: var(--pf-primary-dark);
-        border-color: var(--pf-primary-dark);
-        color: #fff;
-        transform: translateY(-1px);
-    }
-
-    .panss-btn-secondary {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        background: #fff;
-        border: 1px solid #cbd5e1;
-        color: #334155;
-        padding: 10px 20px;
-        font-weight: 700;
-        font-size: 13.5px;
-        border-radius: 9px;
-        cursor: pointer;
-        text-decoration: none;
-        transition: all 0.16s ease;
-    }
-
-    .panss-btn-secondary:hover {
-        background: #f8fafc;
-        border-color: #94a3b8;
-        color: #0f172a;
-    }
-
-    /* Sticky Live Score Bar */
-    .panss-sticky-bar {
-        position: sticky;
-        bottom: 12px;
-        z-index: 40;
-        background: rgba(15, 23, 42, 0.96);
-        backdrop-filter: blur(8px);
-        color: #fff;
-        border-radius: 12px;
-        padding: 12px 20px;
-        box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.28);
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 14px;
-        flex-wrap: wrap;
-        margin-top: 10px;
-    }
-
-    .panss-sticky-scores {
-        display: flex;
-        align-items: center;
-        gap: 16px;
-        flex-wrap: wrap;
-        font-size: 12.5px;
-    }
-
-    .panss-sticky-scores span {
-        color: #94a3b8;
-    }
-
-    .panss-sticky-scores strong {
-        color: #5eead4;
-        font-weight: 800;
-        margin-left: 4px;
-    }
-
-    .panss-sticky-comp {
-        background: var(--pf-primary);
-        color: #fff;
-        padding: 5px 12px;
-        border-radius: 8px;
-        font-size: 13px;
-        font-weight: 800;
-    }
-
-    .notes-head {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 6px;
-    }
-
-    .notes-counter {
-        font-size: 11.5px;
-        font-weight: 600;
-        color: var(--pf-muted);
-    }
-
-    @media (max-width: 960px) {
-        .panss-tabs,
-        .panss-score-grid {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-        .panss-meta {
-            grid-template-columns: 1fr;
-        }
-    }
-
-    @media (max-width: 700px) {
-        .panss-page { padding: 16px 12px 32px; }
-        .panss-header { flex-direction: column; align-items: flex-start; }
-        .panss-header-right { width: 100%; justify-content: space-between; }
-        .panss-table thead th,
-        .panss-table tbody td { padding: 10px 10px; }
-        .panss-table select { max-width: 100%; }
-    }
-
-    @media (max-width: 520px) {
-        .panss-tabs,
-        .panss-score-grid {
-            grid-template-columns: 1fr;
-        }
-    }
-</style>
 
 <div class="panss-page">
     <?php if ($show_submitted_view): ?>
@@ -1074,28 +367,6 @@ endif;
             <?php endif; ?>
         </div>
     </header>
-
-    <?php if ($success_msg !== ''): ?>
-        <div class="panss-toast panss-toast-success" id="panssSuccessToast" role="status" aria-live="polite">
-            <span class="panss-toast-icon" aria-hidden="true"><i class="fa-solid fa-check"></i></span>
-            <span class="panss-toast-copy"><strong class="panss-toast-title">Success!</strong><span class="panss-toast-message"><?php echo panss_form_escape($success_msg); ?></span></span>
-            <span class="panss-toast-progress" aria-hidden="true"></span>
-        </div>
-    <?php endif; ?>
-
-    <div class="panss-toast panss-toast-error" id="panssJsErrorToast" role="alert" aria-live="assertive" style="display: none;">
-        <span class="panss-toast-icon" aria-hidden="true"><i class="fa-solid fa-triangle-exclamation"></i></span>
-        <span class="panss-toast-copy"><strong class="panss-toast-title">Error!</strong><span class="panss-toast-message" id="panssJsErrorMessage"></span></span>
-        <span class="panss-toast-progress" id="panssJsErrorProgress" aria-hidden="true"></span>
-    </div>
-
-    <?php if ($error_msg !== ''): ?>
-        <div class="panss-toast panss-toast-error" id="panssErrorToast" role="alert" aria-live="assertive">
-            <span class="panss-toast-icon" aria-hidden="true"><i class="fa-solid fa-triangle-exclamation"></i></span>
-            <span class="panss-toast-copy"><strong class="panss-toast-title">Error!</strong><span class="panss-toast-message"><?php echo panss_form_escape($error_msg); ?></span></span>
-            <span class="panss-toast-progress" aria-hidden="true"></span>
-        </div>
-    <?php endif; ?>
 
     <?php
     $panss_action_params = array_filter([
@@ -1337,44 +608,13 @@ endif;
 <?php if (!$show_submitted_view): ?>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-    var successToast = document.getElementById('panssSuccessToast');
-    var errorToast = document.getElementById('panssErrorToast');
-    var jsErrorToast = document.getElementById('panssJsErrorToast');
-    var jsErrorMessage = document.getElementById('panssJsErrorMessage');
-    var jsErrorProgress = document.getElementById('panssJsErrorProgress');
-    var toastTimer = null;
-    var toast = successToast || errorToast;
-
-    if (toast) {
-        window.setTimeout(function () {
-            toast.classList.add('is-hiding');
-            window.setTimeout(function () {
-                if (successToast) {
-                    window.location.href = 'panss-assessment-records.php';
-                }
-            }, 250);
-        }, 3000);
-    }
-
     function showJsError(message) {
-        if (!jsErrorToast || !jsErrorMessage) return;
-        jsErrorMessage.textContent = message;
-        jsErrorToast.style.display = 'flex';
-        jsErrorToast.classList.remove('is-hiding');
-
-        if (jsErrorProgress) {
-            jsErrorProgress.style.animation = 'none';
-            void jsErrorProgress.offsetWidth;
-            jsErrorProgress.style.animation = '';
+        if (typeof window.showAppToast === 'function') {
+            window.showAppToast({
+                type: 'error',
+                message: message
+            });
         }
-
-        window.clearTimeout(toastTimer);
-        toastTimer = window.setTimeout(function () {
-            jsErrorToast.classList.add('is-hiding');
-            window.setTimeout(function () {
-                jsErrorToast.style.display = 'none';
-            }, 250);
-        }, 3500);
     }
 
     var tabs = document.querySelectorAll('.panss-tab-btn');
@@ -1655,10 +895,11 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 </script>
 <?php endif; ?>
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+
 <?php
 if ($is_patient_view):
 ?>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>
 <?php

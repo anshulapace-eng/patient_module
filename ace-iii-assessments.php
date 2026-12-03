@@ -7,6 +7,7 @@ ob_start();
 require 'config.php';
 require 'ace-iii-assessment-schema.php';
 require 'assessment-demographics.php';
+require_once 'includes/toast-helper.php';
 
 $current_role = (int) ($_SESSION['role'] ?? 0);
 $is_admin = $current_role === 1;
@@ -16,6 +17,7 @@ $edit_record_id = isset($_GET['edit_id']) ? (int) $_GET['edit_id'] : 0;
 $existing_record = null;
 $error_msg = '';
 $success_msg = '';
+$redirect_url = '';
 
 if (!isset($_SESSION['user_login']) || !in_array($current_role, [1, 2], true)) {
     if (
@@ -184,7 +186,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['autosave_ace_iii'])) 
         exit;
     }
 
-    // Validate patient exists
     $patient_check = $conn->prepare(
         'SELECT id FROM users WHERE id = ? AND role_id = 2 AND patient_id = ' . PATIENT_SCOPE_ID . ' LIMIT 1'
     );
@@ -204,7 +205,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['autosave_ace_iii'])) 
         exit;
     }
 
-    // Ensure valid date for SQL
     $safe_date = date('Y-m-d');
     if (is_string($form_date) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $form_date)) {
         [$y, $m, $d] = array_map('intval', explode('-', $form_date));
@@ -213,10 +213,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['autosave_ace_iii'])) 
         }
     }
 
-    // Truncate notes safely for draft
     $draft_notes = mb_substr($notes, 0, 5000);
 
-    // Sanitize answers/details slightly so invalid non-string inputs don't break JSON
     $draft_answers = [];
     foreach ($answers as $k => $v) {
         if (!is_string($v)) {
@@ -283,7 +281,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['autosave_ace_iii'])) 
     $draft_id = ($draft_id === false || $draft_id < 1) ? 0 : (int) $draft_id;
     $draft_status = 'Draft';
 
-    // Verify existing draft ownership & preserve non-draft status if editing a saved record
     if ($draft_id > 0) {
         $check_draft = $conn->prepare('SELECT patient_id, status FROM ace_iii_assessments WHERE id = ? LIMIT 1');
         if ($check_draft) {
@@ -302,7 +299,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['autosave_ace_iii'])) 
                     $draft_status = (string) $existing_row['status'];
                 }
             } else {
-                $draft_id = 0; // Record no longer exists; insert new draft
+                $draft_id = 0;
             }
             $check_draft->close();
         }
@@ -564,7 +561,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && 
             $status_value = $show_score_inputs ? 'Success' : 'Pending';
             $clinician_id = $show_score_inputs ? $current_user_id : 0;
 
-            // Check if updating an existing record OR upgrading an autosaved draft
             $posted_draft_id = filter_var($_POST['draft_record_id'] ?? 0, FILTER_VALIDATE_INT);
             $posted_draft_id = ($posted_draft_id === false || $posted_draft_id < 1) ? 0 : (int) $posted_draft_id;
             $target_record_id = ($edit_record_id > 0 && $existing_record) ? $edit_record_id : $posted_draft_id;
@@ -603,99 +599,99 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && 
                 if ($session_number === false) {
                     $error_msg = 'The session number could not be generated. Please try again.';
                 } else {
-                $update = $conn->prepare(
-                    'UPDATE ace_iii_assessments
-                     SET patient_id = ?, clinician_id = ?, assessment_date = ?, total_score = ?, attention_score = ?,
-                         memory_score = ?, fluency_score = ?, language_score = ?, visuospatial_score = ?,
-                         session_number = ?,
-                         patient_details = ?, response_data = ?, clinical_notes = ?, status = ?, demographic_data = ?
-                     WHERE id = ? LIMIT 1'
-                );
-                if (!$update) {
-                    error_log('ACE-III update prepare failed: ' . $conn->error);
-                    $error_msg = 'The assessment could not be updated. Please try again.';
-                } else {
-                    $update_types = 'iis' . str_repeat('i', 7) . str_repeat('s', 5) . 'i';
-                    $update_params = [
-                        $patient_id,
-                        $clinician_id,
-                        $form_date,
-                        $total_score,
-                        $section_totals['attention'],
-                        $section_totals['memory'],
-                        $section_totals['fluency'],
-                        $section_totals['language'],
-                        $section_totals['visuospatial'],
-                        $session_number,
-                        $patient_details_json,
-                        $response_data_json,
-                        $notes,
-                        $status_value,
-                        $demographic_json,
-                        $target_record_id,
-                    ];
-                    $update->bind_param($update_types, ...$update_params);
-                    if ($update->execute()) {
-                        $update->close();
-                        $_SESSION['ace_iii_csrf_token'] = bin2hex(random_bytes(32));
-                        $_SESSION['ace_iii_saved'] = ($edit_record_id > 0)
-                            ? 'ACE-III assessment updated successfully.'
-                            : 'ACE-III assessment saved successfully.';
-                        header('Location: ace-iii-assessment-score.php?id=' . (int) $target_record_id);
-                        exit;
+                    $update = $conn->prepare(
+                        'UPDATE ace_iii_assessments
+                         SET patient_id = ?, clinician_id = ?, assessment_date = ?, total_score = ?, attention_score = ?,
+                             memory_score = ?, fluency_score = ?, language_score = ?, visuospatial_score = ?,
+                             session_number = ?,
+                             patient_details = ?, response_data = ?, clinical_notes = ?, status = ?, demographic_data = ?
+                         WHERE id = ? LIMIT 1'
+                    );
+                    if (!$update) {
+                        error_log('ACE-III update prepare failed: ' . $conn->error);
+                        $error_msg = 'The assessment could not be updated. Please try again.';
+                    } else {
+                        $update_types = 'iis' . str_repeat('i', 7) . str_repeat('s', 5) . 'i';
+                        $update_params = [
+                            $patient_id,
+                            $clinician_id,
+                            $form_date,
+                            $total_score,
+                            $section_totals['attention'],
+                            $section_totals['memory'],
+                            $section_totals['fluency'],
+                            $section_totals['language'],
+                            $section_totals['visuospatial'],
+                            $session_number,
+                            $patient_details_json,
+                            $response_data_json,
+                            $notes,
+                            $status_value,
+                            $demographic_json,
+                            $target_record_id,
+                        ];
+                        $update->bind_param($update_types, ...$update_params);
+                        if ($update->execute()) {
+                            $update->close();
+                            $_SESSION['ace_iii_csrf_token'] = bin2hex(random_bytes(32));
+                            $success_msg = ($edit_record_id > 0)
+                                ? 'ACE-III assessment updated!'
+                                : 'ACE-III assessment saved!';
+                            $redirect_url = 'ace-iii-assessment-score.php?id=' . (int) $target_record_id;
+                        } else {
+                            error_log('ACE-III update failed: ' . $update->error);
+                            $update->close();
+                            $error_msg = 'The assessment could not be updated. Please try again.';
+                        }
                     }
-                    error_log('ACE-III update failed: ' . $update->error);
-                    $update->close();
-                    $error_msg = 'The assessment could not be updated. Please try again.';
-                }
                 }
             } else {
                 $session_number = assessment_session_next_number($conn, 'ace_iii_assessments', $patient_id);
                 if ($session_number === false) {
                     $error_msg = 'The session number could not be generated. Please try again.';
                 } else {
-                $insert = $conn->prepare(
-                    'INSERT INTO ace_iii_assessments
-                        (patient_id, session_number, clinician_id, assessment_date, total_score, attention_score,
-                         memory_score, fluency_score, language_score, visuospatial_score,
-                         patient_details, response_data, clinical_notes, status, demographic_data)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-                );
-                if (!$insert) {
-                    error_log('ACE-III insert prepare failed: ' . $conn->error);
-                    $error_msg = 'The assessment could not be saved. Please try again.';
-                } else {
-                    $insert_types = 'iiis' . str_repeat('i', 6) . str_repeat('s', 5);
-                    $insert_params = [
-                        $patient_id,
-                        $session_number,
-                        $clinician_id,
-                        $form_date,
-                        $total_score,
-                        $section_totals['attention'],
-                        $section_totals['memory'],
-                        $section_totals['fluency'],
-                        $section_totals['language'],
-                        $section_totals['visuospatial'],
-                        $patient_details_json,
-                        $response_data_json,
-                        $notes,
-                        $status_value,
-                        $demographic_json,
-                    ];
-                    $insert->bind_param($insert_types, ...$insert_params);
-                    if ($insert->execute()) {
-                        $saved_record_id = (int) $insert->insert_id;
-                        $insert->close();
-                        $_SESSION['ace_iii_csrf_token'] = bin2hex(random_bytes(32));
-                        $_SESSION['ace_iii_saved'] = 'ACE-III assessment saved successfully.';
-                        header('Location: ace-iii-assessment-score.php?id=' . $saved_record_id);
-                        exit;
+                    $insert = $conn->prepare(
+                        'INSERT INTO ace_iii_assessments
+                            (patient_id, session_number, clinician_id, assessment_date, total_score, attention_score,
+                             memory_score, fluency_score, language_score, visuospatial_score,
+                             patient_details, response_data, clinical_notes, status, demographic_data)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                    );
+                    if (!$insert) {
+                        error_log('ACE-III insert prepare failed: ' . $conn->error);
+                        $error_msg = 'The assessment could not be saved. Please try again.';
+                    } else {
+                        $insert_types = 'iiis' . str_repeat('i', 6) . str_repeat('s', 5);
+                        $insert_params = [
+                            $patient_id,
+                            $session_number,
+                            $clinician_id,
+                            $form_date,
+                            $total_score,
+                            $section_totals['attention'],
+                            $section_totals['memory'],
+                            $section_totals['fluency'],
+                            $section_totals['language'],
+                            $section_totals['visuospatial'],
+                            $patient_details_json,
+                            $response_data_json,
+                            $notes,
+                            $status_value,
+                            $demographic_json,
+                        ];
+                        $insert->bind_param($insert_types, ...$insert_params);
+                        if ($insert->execute()) {
+                            $saved_record_id = (int) $insert->insert_id;
+                            $insert->close();
+                            $_SESSION['ace_iii_csrf_token'] = bin2hex(random_bytes(32));
+                            $success_msg = 'ACE-III assessment saved!';
+                            $redirect_url = 'ace-iii-assessment-score.php?id=' . $saved_record_id;
+                        } else {
+                            error_log('ACE-III insert failed: ' . $insert->error);
+                            $insert->close();
+                            $error_msg = 'The assessment could not be saved. Please try again.';
+                        }
                     }
-                    error_log('ACE-III insert failed: ' . $insert->error);
-                    $insert->close();
-                    $error_msg = 'The assessment could not be saved. Please try again.';
-                }
                 }
             }
         }
@@ -887,7 +883,6 @@ function ace_iii_get_picture_svg($index)
 function ace_iii_get_fragmented_letter_svg($index)
 {
     $letters = [
-        // K
         1 => '<svg viewBox="0 0 120 120" class="ace-frag-svg" role="img" aria-label="Fragmented letter 1">
             <defs>
                 <mask id="aceFragMask1">
@@ -903,7 +898,6 @@ function ace_iii_get_fragmented_letter_svg($index)
             </defs>
             <path d="M26 16 H40 V54 L76 16 H94 L56 58 L96 104 H78 L40 60 V104 H26 Z" fill="#0f172a" mask="url(#aceFragMask1)"/>
         </svg>',
-        // M
         2 => '<svg viewBox="0 0 120 120" class="ace-frag-svg" role="img" aria-label="Fragmented letter 2">
             <defs>
                 <mask id="aceFragMask2">
@@ -919,7 +913,6 @@ function ace_iii_get_fragmented_letter_svg($index)
             </defs>
             <path d="M16 104 V16 H32 L60 66 L88 16 H104 V104 H90 V40 L65 84 H55 L30 40 V104 Z" fill="#0f172a" mask="url(#aceFragMask2)"/>
         </svg>',
-        // A
         3 => '<svg viewBox="0 0 120 120" class="ace-frag-svg" role="img" aria-label="Fragmented letter 3">
             <defs>
                 <mask id="aceFragMask3">
@@ -934,7 +927,6 @@ function ace_iii_get_fragmented_letter_svg($index)
             </defs>
             <path d="M52 16 H68 L100 104 H85 L77 80 H43 L35 104 H20 Z M47 68 H73 L60 30 Z" fill="#0f172a" fill-rule="evenodd" mask="url(#aceFragMask3)"/>
         </svg>',
-        // T
         4 => '<svg viewBox="0 0 120 120" class="ace-frag-svg" role="img" aria-label="Fragmented letter 4">
             <defs>
                 <mask id="aceFragMask4">
@@ -955,674 +947,16 @@ function ace_iii_get_fragmented_letter_svg($index)
 }
 
 require 'layout/base.php';
+echo '<link rel="stylesheet" href="assets/css/ace-iii-assessments.css">';
+
+// Render Common Toast Notification
+if ($success_msg !== '') {
+    render_app_toast('success', $success_msg, $redirect_url, 2500);
+}
+if ($error_msg !== '') {
+    render_app_toast('error', $error_msg, '', 3500);
+}
 ?>
-<style>
-    :root {
-        --ace-border: #e2e8f0;
-        --ace-soft-border: #f1f5f9;
-        --ace-bg-head: #f8fafc;
-        --ace-primary: #0f766e;
-        --ace-primary-soft: #f0fdfa;
-        --ace-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.06), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
-        --ace-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.04);
-    }
-
-    .ace-page {
-        max-width: 1120px;
-        margin: 0 auto;
-        padding: 20px 14px 40px;
-        color: #1e293b;
-        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    }
-
-    .ace-role-patient .ace-score-box,
-    .ace-role-patient .ace-inline-score,
-    .ace-role-patient .ace-live-pill,
-    .ace-role-patient .ace-score-range,
-    .ace-role-patient .ace-score-label,
-    .ace-role-patient .ace-clock-reference {
-        display: none !important;
-    }
-
-    .ace-real-img {
-        max-width: 100%;
-        max-height: 100%;
-        width: auto;
-        height: auto;
-        object-fit: contain;
-        display: block;
-    }
-
-    .ace-model-img {
-        max-width: 240px;
-        max-height: 130px;
-        width: auto;
-        height: auto;
-        object-fit: contain;
-        display: block;
-    }
-
-    .ace-sheet-banner {
-        background: #fff;
-        border: 1px solid var(--ace-border);
-        border-top: 4px solid var(--ace-primary);
-        border-radius: 14px;
-        padding: 20px 24px;
-        margin-bottom: 22px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 16px;
-        box-shadow: var(--ace-shadow);
-    }
-    .ace-sheet-banner h1 {
-        margin: 0;
-        font-size: 25px;
-        font-weight: 800;
-        letter-spacing: 0.2px;
-        color: #0f172a;
-        text-transform: uppercase;
-    }
-    .ace-sheet-banner h2 {
-        margin: 4px 0 0;
-        font-size: 16.5px;
-        font-weight: 600;
-        color: #64748b;
-    }
-    .ace-nav a {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 10px 18px;
-        border: 1px solid #cbd5e1;
-        border-radius: 8px;
-        background: #fff;
-        color: #334155;
-        font-size: 14.5px;
-        font-weight: 700;
-        text-decoration: none;
-        box-shadow: var(--ace-shadow-sm);
-        transition: all 0.15s ease;
-    }
-    .ace-nav a:hover {
-        background: var(--ace-primary);
-        border-color: var(--ace-primary);
-        color: #fff;
-    }
-
-    .ace-paper-box {
-        background: #fff;
-        border: 1px solid rgba(226, 232, 240, 0.85);
-        border-radius: 14px;
-        margin-bottom: 24px;
-        box-shadow: var(--ace-shadow);
-        overflow: hidden;
-    }
-    .ace-domain-bar {
-        background: linear-gradient(to right, #f8fafc, #f1f5f9);
-        border-bottom: 1px solid var(--ace-border);
-        border-left: 4px solid var(--ace-primary);
-        padding: 13px 20px;
-        font-size: 15.5px;
-        font-weight: 800;
-        letter-spacing: 0.5px;
-        color: #0f172a;
-        text-transform: uppercase;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-    }
-    .ace-domain-bar span.ace-live-pill {
-        background: var(--ace-primary-soft);
-        color: var(--ace-primary);
-        border: 1px solid #99f6e4;
-        padding: 5px 14px;
-        border-radius: 999px;
-        font-size: 14px;
-        font-weight: 700;
-    }
-
-    .ace-top-details-body {
-        padding: 20px 22px;
-    }
-    .ace-top-details-body .form-label {
-        font-size: 13px;
-        font-weight: 700;
-        color: #334155;
-        margin-bottom: 6px;
-    }
-    .ace-top-details-body .form-control,
-    .ace-top-details-body .form-select {
-        border-color: #cbd5e1;
-        border-radius: 8px;
-        font-size: 14px !important;
-        min-height: 41px;
-        padding: 8px 12px;
-    }
-    .ace-top-details-body .form-control:focus,
-    .ace-top-details-body .form-select:focus {
-        border-color: var(--ace-primary);
-        box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
-    }
-    .ace-top-details-body .assessment-demographics-card {
-        margin-bottom: 0;
-    }
-
-    .ace-page .form-control,
-    .ace-page .form-select,
-    .ace-page .form-control-sm,
-    .ace-page .form-select-sm {
-        font-size: 15px !important;
-        padding: 7px 11px;
-    }
-
-    .ace-split-row {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) 175px;
-        border-bottom: 1px solid var(--ace-soft-border);
-    }
-    .ace-split-row:last-child {
-        border-bottom: none;
-    }
-    .ace-split-left {
-        padding: 18px 20px;
-        border-right: 1px solid var(--ace-soft-border);
-    }
-    .ace-split-left p,
-    .ace-split-left label,
-    .ace-split-left > div.fw-bold,
-    .ace-split-left .d-flex > span,
-    .ace-split-left .col-md-4.fw-bold {
-        font-size: 15.5px !important;
-        line-height: 1.55;
-    }
-    .ace-split-left .text-muted {
-        font-size: 14px !important;
-    }
-    .ace-split-left .text-center.fw-bold {
-        font-size: 22px !important;
-    }
-    .ace-split-right {
-        padding: 16px 12px;
-        background: #fafaf9;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: flex-start;
-        gap: 10px;
-    }
-
-    .ace-score-box {
-        width: 100%;
-        text-align: center;
-        background: #fff;
-        border: 1px solid var(--ace-border);
-        border-radius: 10px;
-        padding: 10px 8px;
-        box-shadow: var(--ace-shadow-sm);
-    }
-    .ace-score-label {
-        display: block;
-        margin-bottom: 6px;
-        line-height: 1.25;
-        cursor: pointer;
-    }
-    .ace-score-title {
-        display: block;
-        font-size: 13px;
-        font-weight: 800;
-        color: var(--ace-primary);
-        text-transform: uppercase;
-    }
-    .ace-score-range {
-        display: block;
-        font-size: 13px;
-        font-weight: 500;
-        color: #64748b;
-    }
-    .ace-score {
-        width: 82px !important;
-        height: 42px !important;
-        margin: 0 auto;
-        text-align: center;
-        font-weight: 800 !important;
-        font-size: 18px !important;
-        border: 1px solid #cbd5e1 !important;
-        border-radius: 7px !important;
-        background: #f8fafc !important;
-        transition: all 0.15s ease;
-    }
-    .ace-score:focus {
-        background: #fff !important;
-        border-color: var(--ace-primary) !important;
-        box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14) !important;
-    }
-
-    .ace-bullet-list {
-        margin: 0 0 12px;
-        padding-left: 18px;
-        font-size: 15.5px;
-        line-height: 1.6;
-        color: #334155;
-    }
-    .ace-bullet-list li {
-        margin-bottom: 6px;
-    }
-
-    .ace-orient-table {
-        width: 100%;
-        border-collapse: separate;
-        border-spacing: 0;
-        margin-top: 8px;
-        border: 1px solid var(--ace-border);
-        border-radius: 10px;
-        overflow: hidden;
-        box-shadow: var(--ace-shadow-sm);
-    }
-    .ace-orient-table th,
-    .ace-orient-table td {
-        border-right: 1px solid var(--ace-border);
-        border-bottom: 1px solid var(--ace-border);
-        padding: 10px;
-        vertical-align: top;
-    }
-    .ace-orient-table th:last-child,
-    .ace-orient-table td:last-child {
-        border-right: none;
-    }
-    .ace-orient-table tbody tr:last-child td {
-        border-bottom: none;
-    }
-    .ace-orient-table th {
-        background: #f8fafc;
-        font-size: 14px;
-        font-weight: 700;
-        color: #475569;
-    }
-    .ace-inline-score {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 6px;
-        margin-top: 8px;
-        padding-top: 8px;
-        border-top: 1px dashed #e2e8f0;
-        font-size: 13px;
-        font-weight: 600;
-        color: #64748b;
-    }
-    .ace-inline-score input {
-        width: 62px !important;
-        height: 36px !important;
-        padding: 2px 4px !important;
-        text-align: center;
-        font-size: 16px !important;
-        font-weight: 800;
-        border: 1px solid #cbd5e1;
-        border-radius: 6px;
-    }
-
-    .ace-scale-table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 13px;
-        margin-top: 6px;
-        background: #fff;
-        border-radius: 6px;
-        overflow: hidden;
-        box-shadow: var(--ace-shadow-sm);
-    }
-    .ace-scale-table td, .ace-scale-table th {
-        border: 1px solid var(--ace-border);
-        padding: 4px 6px;
-        text-align: center;
-        color: #475569;
-    }
-
-    .ace-address-table {
-        width: 100%;
-        border-collapse: separate;
-        border-spacing: 0;
-        margin-top: 10px;
-        border: 1px solid var(--ace-border);
-        border-radius: 10px;
-        overflow: hidden;
-        box-shadow: var(--ace-shadow-sm);
-    }
-    .ace-address-table th, .ace-address-table td {
-        border-right: 1px solid var(--ace-border);
-        border-bottom: 1px solid var(--ace-border);
-        padding: 10px 12px;
-        vertical-align: top;
-        font-size: 15px;
-    }
-    .ace-address-table th:last-child, .ace-address-table td:last-child {
-        border-right: none;
-    }
-    .ace-address-table tbody tr:last-child td {
-        border-bottom: none;
-    }
-    .ace-address-table th {
-        background: #f8fafc;
-        font-weight: 700;
-        color: #334155;
-    }
-
-    .ace-pic-grid-12 {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 14px;
-        margin-top: 12px;
-    }
-    .ace-pic-cell {
-        border: 1px solid var(--ace-border);
-        border-radius: 10px;
-        padding: 12px;
-        background: #fff;
-        box-shadow: var(--ace-shadow-sm);
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        transition: transform 0.15s ease, box-shadow 0.15s ease;
-    }
-    .ace-pic-cell:hover {
-        transform: translateY(-1px);
-        box-shadow: 0 6px 14px rgba(15, 23, 42, 0.06);
-    }
-    .ace-pic-top-bar {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-    .ace-pic-svg-wrap {
-        height: 125px;
-        padding: 8px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: #ffffff;
-        border: 1px solid var(--ace-soft-border);
-        border-radius: 8px;
-    }
-    .ace-pic-svg-wrap svg {
-        width: 155px;
-        height: 108px;
-        fill: none;
-        stroke: #0f172a;
-        stroke-width: 2.2;
-        stroke-linecap: round;
-        stroke-linejoin: round;
-    }
-
-    .ace-visuo-grid {
-        display: grid;
-        grid-template-columns: 270px minmax(0, 1fr);
-        gap: 16px;
-        align-items: stretch;
-        margin-top: 10px;
-    }
-    .ace-stimulus-card {
-        border: 1px solid var(--ace-border);
-        border-radius: 10px;
-        background: #f8fafc;
-        padding: 14px;
-        box-shadow: var(--ace-shadow-sm);
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        text-align: center;
-    }
-    .ace-stimulus-card span {
-        font-size: 13.5px;
-        font-weight: 700;
-        color: #64748b;
-        text-transform: uppercase;
-        margin-bottom: 8px;
-    }
-    .ace-model-svg {
-        width: 100%;
-        max-width: 230px;
-        height: 120px;
-    }
-    .ace-model-svg path, .ace-model-svg line, .ace-model-svg circle, .ace-model-svg rect {
-        fill: none;
-        stroke: #1e293b;
-        stroke-width: 3;
-        stroke-linecap: round;
-        stroke-linejoin: round;
-    }
-    .ace-canvas-card {
-        border: 1px solid #cbd5e1;
-        border-radius: 10px;
-        overflow: hidden;
-        background: #fff;
-        box-shadow: var(--ace-shadow-sm);
-    }
-    .ace-canvas-bar {
-        background: #f8fafc;
-        border-bottom: 1px solid var(--ace-border);
-        padding: 8px 14px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        font-size: 13.5px;
-        font-weight: 600;
-        color: #475569;
-    }
-    .ace-canvas {
-        display: block;
-        width: 100%;
-        height: 190px;
-        cursor: crosshair;
-        touch-action: none;
-        background: #fff;
-    }
-
-    .ace-quad-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 16px;
-        margin-top: 10px;
-    }
-    .ace-quad-box {
-        border: 1px solid var(--ace-border);
-        border-radius: 10px;
-        padding: 14px;
-        background: #fff;
-        box-shadow: var(--ace-shadow-sm);
-    }
-    .ace-dot-frame {
-        height: 125px;
-        border: 1px solid #cbd5e1;
-        border-radius: 8px;
-        position: relative;
-        background: #f8fafc;
-        margin-bottom: 10px;
-    }
-    .ace-dot-frame i {
-        position: absolute;
-        width: 12px;
-        height: 12px;
-        border-radius: 50%;
-        background: #1e293b;
-    }
-    .ace-frag-frame {
-        height: 135px;
-        padding: 8px;
-        border: 1px solid #cbd5e1;
-        border-radius: 8px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: #f8fafc;
-        margin-bottom: 10px;
-    }
-    .ace-frag-svg {
-        width: 115px;
-        height: 115px;
-    }
-
-    .ace-recog-table {
-        width: 100%;
-        border-collapse: separate;
-        border-spacing: 0;
-        margin-top: 10px;
-        font-size: 15px;
-               border: 1px solid var(--ace-border);
-               border-radius: 10px;
-        overflow: hidden;
-        box-shadow: var(--ace-shadow-sm);
-    }
-    .ace-recog-table th, .ace-recog-table td {
-        border-right: 1px solid var(--ace-border);
-        border-bottom: 1px solid var(--ace-border);
-        padding: 10px 14px;
-    }
-    .ace-recog-table td:last-child {
-        border-right: none;
-    }
-    .ace-recog-table tbody tr:last-child td {
-        border-bottom: none;
-    }
-
-    .ace-sticky-footer {
-        position: sticky;
-        bottom: 12px;
-        z-index: 50;
-        background: rgba(15, 23, 42, 0.95);
-        backdrop-filter: blur(8px);
-        color: #fff;
-        border-radius: 12px;
-        padding: 13px 20px;
-        box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.25);
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 14px;
-        flex-wrap: wrap;
-        margin-top: 24px;
-    }
-    .ace-sticky-scores {
-        display: flex;
-        align-items: center;
-        gap: 18px;
-        flex-wrap: wrap;
-        font-size: 15px;
-    }
-    .ace-sticky-scores span {
-        color: #94a3b8;
-    }
-    .ace-sticky-scores strong {
-        color: #5eead4;
-        font-size: 17px;
-        font-weight: 800;
-        margin-left: 3px;
-    }
-    .ace-total-pill {
-        background: var(--ace-primary);
-        color: #fff;
-        padding: 7px 16px;
-        border-radius: 8px;
-        font-weight: 800;
-        font-size: 16px;
-    }
-    .ace-autosave-badge {
-        font-size: 13.5px;
-        font-weight: 600;
-        padding: 5px 12px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.1);
-        color: #cbd5e1;
-        white-space: nowrap;
-    }
-    .ace-autosave-badge.is-saved {
-        background: rgba(16, 185, 129, 0.18);
-        color: #6ee7b7;
-    }
-    .ace-autosave-badge.is-saving {
-        background: rgba(56, 189, 248, 0.18);
-        color: #7dd3fc;
-    }
-    .ace-autosave-badge.is-dirty {
-        background: rgba(251, 191, 36, 0.18);
-        color: #fde68a;
-    }
-    .ace-autosave-badge.is-error {
-        background: rgba(239, 68, 68, 0.22);
-        color: #fca5a5;
-    }
-
-    .ace-toast {
-        padding: 13px 18px;
-        border-radius: 10px;
-        margin-bottom: 16px;
-        font-size: 15px;
-        font-weight: 600;
-        box-shadow: var(--ace-shadow-sm);
-    }
-    .ace-toast-error { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
-    .ace-toast-success { background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; }
-
-    .ace-recog-choices-table {
-    width: 100%;
-    border-collapse: separate;
-    border-spacing: 0;
-    margin-top: 10px;
-    margin-bottom: 14px;
-    font-size: 14.5px;
-    border: 1px solid var(--ace-border);
-    border-radius: 10px;
-    overflow: hidden;
-    background: #fff;
-    box-shadow: var(--ace-shadow-sm);
-}
-.ace-recog-choices-table td {
-    border-right: 1px solid var(--ace-border);
-    border-bottom: 1px solid var(--ace-border);
-    padding: 8px 12px;
-    vertical-align: middle;
-}
-.ace-recog-choices-table td:last-child {
-    border-right: none;
-    background: #f1f5f9;
-    width: 115px;
-    text-align: center;
-    font-weight: 700;
-    color: #334155;
-}
-.ace-recog-choices-table tbody tr:last-child td {
-    border-bottom: none;
-}
-.ace-recog-opt {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    cursor: pointer;
-    margin: 0;
-    font-weight: 600;
-    color: #1e293b;
-}
-.ace-recog-opt input[type="checkbox"] {
-    width: 16px;
-    height: 16px;
-    cursor: pointer;
-    accent-color: var(--ace-primary);
-}
-
-    @media (max-width: 960px) {
-        .ace-demo-grid { grid-template-columns: 1fr; }
-        .ace-demo-col:first-child { border-right: none; border-bottom: 1px solid var(--ace-soft-border); }
-        .ace-split-row { grid-template-columns: 1fr; }
-        .ace-split-left { border-right: none; border-bottom: 1px solid var(--ace-soft-border); }
-        .ace-pic-grid-12, .ace-quad-grid { grid-template-columns: 1fr; }
-        .ace-visuo-grid { grid-template-columns: 1fr; }
-    }
-    @media (max-width: 640px) {
-        .ace-demo-row { grid-template-columns: 1fr; gap: 4px; }
-        .ace-pic-grid-12, .ace-quad-grid { grid-template-columns: 1fr; }
-    }
-</style>
 
 <div class="ace-page<?php echo !$show_score_inputs ? ' ace-role-patient' : ''; ?>">
     <header class="ace-sheet-banner">
@@ -1635,23 +969,15 @@ require 'layout/base.php';
         </nav>
     </header>
 
-    <?php if ($error_msg !== ''): ?>
-        <div class="ace-toast ace-toast-error" role="alert"><?php echo ace_iii_escape($error_msg); ?></div>
-    <?php endif; ?>
-    <?php if ($success_msg !== ''): ?>
-        <div class="ace-toast ace-toast-success" role="status"><?php echo ace_iii_escape($success_msg); ?></div>
-    <?php endif; ?>
-
     <?php if (!$show_score_inputs): ?>
-        <div class="ace-toast ace-toast-success" role="status">Response mode enabled: enter the patient response; scoring will be entered by the examiner.</div>
+        <div class="ace-info-banner" role="status">Response mode enabled: enter the patient response; scoring will be entered by the examiner.</div>
     <?php endif; ?>
 
-    <form method="post" id="aceForm">
+    <form method="post" id="aceForm" novalidate>
         <input type="hidden" name="csrf_token" value="<?php echo ace_iii_escape($_SESSION['ace_iii_csrf_token']); ?>">
         <input type="hidden" name="draft_record_id" id="draft_record_id" value="<?php echo ($edit_record_id > 0 && $existing_record) ? (int) $edit_record_id : (int) ($_POST['draft_record_id'] ?? 0); ?>">
 
         <!-- TOP DEMOGRAPHICS TABLE (PAGE 1 HEADER) -->
-       <!-- TOP DEMOGRAPHICS TABLE (PAGE 1 HEADER) -->
         <section class="ace-paper-box">
             <div class="ace-domain-bar">
                 <span>PATIENT &amp; ASSESSMENT DETAILS</span>
@@ -1665,7 +991,6 @@ require 'layout/base.php';
                 $ace_demographics['filled_by'] = $ace_demographics['filled_by'] ?: $ace_filled_by;
                 ?>
 
-                <!-- Row 1: 3 Columns (Patient, Date, Filled By) | Row 2: Session Number -->
                 <div class="row g-3 mb-2">
                     <div class="col-12 col-sm-6 col-lg-4">
                         <label class="form-label" for="patient_id">Name (Patient) <span class="text-danger">*</span></label>
@@ -2067,7 +1392,7 @@ require 'layout/base.php';
                 </div>
             </div>
 
-            <!-- Picture Naming (Page 3 - Exact Order pic_1 to pic_12) -->
+            <!-- Picture Naming -->
             <div class="ace-domain-bar"><span>LANGUAGE</span></div>
             <div class="ace-split-row">
                 <div class="ace-split-left">
@@ -2095,7 +1420,7 @@ require 'layout/base.php';
                 </div>
             </div>
 
-            <!-- Pointing Comprehension (Page 3 Bottom) -->
+            <!-- Pointing Comprehension -->
             <div class="ace-domain-bar"><span>LANGUAGE</span></div>
             <div class="ace-split-row">
                 <div class="ace-split-left">
@@ -2127,7 +1452,7 @@ require 'layout/base.php';
                 </div>
             </div>
 
-            <!-- Reading Words (Page 4 Top) -->
+            <!-- Reading Words -->
             <div class="ace-domain-bar"><span>LANGUAGE</span></div>
             <div class="ace-split-row">
                 <div class="ace-split-left">
@@ -2150,7 +1475,7 @@ require 'layout/base.php';
                 <span class="ace-live-pill">Subtotal: <strong id="badge_visuospatial">0</strong> / 16</span>
             </div>
 
-            <!-- Infinity Diagram (Exact Overlapping Loops Match) -->
+            <!-- Infinity Diagram -->
             <div class="ace-split-row">
                 <div class="ace-split-left">
                     <p class="mb-2 fw-bold" style="font-size:13px;">&#10148; Infinity Diagram: Ask the subject to copy this diagram.</p>
@@ -2182,7 +1507,7 @@ require 'layout/base.php';
                 </div>
             </div>
 
-            <!-- Wire Cube (Accurate 3D Necker Cube) -->
+            <!-- Wire Cube -->
             <div class="ace-split-row">
                 <div class="ace-split-left">
                     <p class="mb-2 fw-bold" style="font-size:13px;">&#10148; Wire cube: Ask the subject to copy this drawing (for scoring, see instructions guide).</p>
@@ -2302,7 +1627,7 @@ require 'layout/base.php';
                 </div>
             </div>
 
-            <!-- Page 6: Identify the Fragmented Letters (K, M, A, T) -->
+            <!-- Page 6: Fragmented Letters -->
             <div class="ace-domain-bar"><span>VISUOSPATIAL ABILITIES</span></div>
             <div class="ace-split-row">
                 <div class="ace-split-left">
@@ -2362,45 +1687,47 @@ require 'layout/base.php';
                 <div class="ace-split-left">
                     <p class="mb-2" style="font-size:12.5px;">&#10148; This test should be done if the subject failed to recall one or more items above. If all items were recalled, skip the test and score 5. If only part was recalled start by ticking items recalled in the shadowed column on the right hand side; and then test not recalled items by telling the subject "ok, I'll give you some hints: was the name X, Y or Z?" and so on. Each recognised item scores one point, which is added to the point gained by recalling.</p>
                     <?php
-$recognition_rows = [
-    'recog_name'   => ['Sunil Kumar Sharma', 'Sunil Kumar Singh', 'Rakesh Yadav'],
-    'recog_number' => ['25', '52', '37'],
-    'recog_street' => ['Market Road', 'Sastri Marg', 'Station Road'],
-    'recog_area'   => ['Prakash Nagar', 'Gandhi Nagar', 'Patel Nagar'],
-    'recog_city'   => ['Allahabad', 'Gwalior', 'Indore'],
-];
-?>
-<div class="table-responsive">
-    <table class="ace-recog-choices-table">
-        <tbody>
-            <?php foreach ($recognition_rows as $r_key => $options): ?>
-                <tr>
-                    <?php foreach ($options as $o_idx => $opt_label):
-                        $opt_name = 'answers[' . $r_key . '_opt_' . ($o_idx + 1) . ']';
-                        $is_checked = !empty($answers[$r_key . '_opt_' . ($o_idx + 1)]);
+                    $recognition_rows = [
+                        'recog_name'   => ['Sunil Kumar Sharma', 'Sunil Kumar Singh', 'Rakesh Yadav'],
+                        'recog_number' => ['25', '52', '37'],
+                        'recog_street' => ['Market Road', 'Sastri Marg', 'Station Road'],
+                        'recog_area'   => ['Prakash Nagar', 'Gandhi Nagar', 'Patel Nagar'],
+                        'recog_city'   => ['Allahabad', 'Gwalior', 'Indore'],
+                    ];
                     ?>
-                        <td>
-                            <label class="ace-recog-opt">
-                                <input type="checkbox" name="<?php echo ace_iii_escape($opt_name); ?>" value="1" <?php echo $is_checked ? 'checked' : ''; ?>>
-                                <span><?php echo ace_iii_escape($opt_label); ?></span>
-                            </label>
-                        </td>
-                    <?php endforeach; ?>
-                    <td>
-                        <?php
-                        $rec_name = 'answers[' . $r_key . '_recalled]';
-                        $is_recalled = !empty($answers[$rec_name]);
-                        ?>
-                        <label class="ace-recog-opt justify-content-center">
-                            <input type="checkbox" name="<?php echo ace_iii_escape($rec_name); ?>" value="1" <?php echo $is_recalled ? 'checked' : ''; ?>>
-                            <span>recalled</span>
-                        </label>
-                    </td>
-                </tr>
-            <?php endforeach; ?>
-        </tbody>
-    </table>
-</div>
+                    <div class="table-responsive">
+                        <table class="ace-recog-choices-table">
+                            <tbody>
+                                <?php foreach ($recognition_rows as $r_key => $options): ?>
+                                    <tr>
+                                        <?php foreach ($options as $o_idx => $opt_label):
+                                            $opt_name = 'answers[' . $r_key . '_opt_' . ($o_idx + 1) . ']';
+                                            $is_checked = !empty($answers[$r_key . '_opt_' . ($o_idx + 1)]);
+                                        ?>
+                                            <td>
+                                                <label class="ace-recog-opt">
+                                                    <input type="checkbox" name="<?php echo ace_iii_escape($opt_name); ?>" value="1" <?php echo $is_checked ? 'checked' : ''; ?>>
+                                                    <span><?php echo ace_iii_escape($opt_label); ?></span>
+                                                </label>
+                                            </td>
+                                        <?php endforeach; ?>
+                                        <td>
+                                            <?php
+                                            $rec_key = $r_key . '_recalled';
+                                            $rec_name = 'answers[' . $rec_key . ']';
+                                            $is_recalled = !empty($answers[$rec_key]);
+                                            ?>
+                                            <label class="ace-recog-opt justify-content-center">
+                                                <input type="checkbox" name="<?php echo ace_iii_escape($rec_name); ?>" value="1" <?php echo $is_recalled ? 'checked' : ''; ?>>
+                                                <span>recalled</span>
+                                            </label>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+
                     <div class="table-responsive mb-3">
                         <table class="ace-recog-table">
                             <tbody>
@@ -2475,350 +1802,9 @@ $recognition_rows = [
 </div>
 
 <script>
-    document.addEventListener('DOMContentLoaded', function() {
-        var isPatient = <?php echo $is_patient ? 'true' : 'false'; ?>;
-        var aceForm = document.getElementById('aceForm');
-        var draftIdInput = document.getElementById('draft_record_id');
-        var statusEl = document.getElementById('ace_iii_autosave_status');
-        var dateInput = document.getElementById('assessment_date');
-        var hiddenDemoDate = document.getElementById('demographics_date_hidden');
-
-        if (dateInput && hiddenDemoDate) {
-            dateInput.addEventListener('change', function() {
-                hiddenDemoDate.value = dateInput.value;
-            });
-        }
-
-        if (isPatient) {
-            document.querySelectorAll('.ace-score').forEach(function(input) {
-                input.disabled = true;
-                input.required = false;
-                input.value = '';
-                input.setAttribute('tabindex', '-1');
-                input.setAttribute('aria-hidden', 'true');
-                var wrapper = input.closest('.ace-inline-score');
-                if (wrapper) {
-                    wrapper.style.display = 'none';
-                }
-            });
-
-            document.querySelectorAll('.ace-canvas').forEach(function(canvas) {
-                canvas.style.pointerEvents = 'none';
-                canvas.setAttribute('aria-disabled', 'true');
-            });
-
-            document.querySelectorAll('.ace-clear').forEach(function(button) {
-                button.disabled = true;
-                button.setAttribute('tabindex', '-1');
-            });
-        }
-
-        var scores = document.querySelectorAll('.ace-score');
-
-        function updateTotals() {
-            var totals = {
-                attention: 0,
-                memory: 0,
-                fluency: 0,
-                language: 0,
-                visuospatial: 0
-            };
-            var subGroups = {
-                orient_time: 0,
-                orient_place: 0,
-                retro_mem: 0,
-                lang_cmd: 0,
-                lang_naming: 0,
-                lang_comp: 0,
-                visuo_dots: 0,
-                visuo_letters: 0
-            };
-
-            scores.forEach(function(input) {
-                var value = Number(input.value);
-                var maximum = Number(input.max);
-                if (input.value !== '' && Number.isFinite(value) && value >= 0 && value <= maximum) {
-                    var name = input.name.match(/^scores\[([^\]]+)\]$/);
-                    if (!name) return;
-                    var field = name[1];
-
-                    var section = field.indexOf('orientation_') === 0 || field === 'registration' || field === 'subtraction' ? 'attention' :
-                        field === 'word_recall' || field.indexOf('address_') === 0 || field.indexOf('memory_') === 0 ? 'memory' :
-                        field.indexOf('letter_fluency') === 0 || field.indexOf('animal_fluency') === 0 ? 'fluency' :
-                        field.indexOf('dots_') === 0 || field.indexOf('letters_') === 0 || ['infinity', 'cube', 'clock'].indexOf(field) !== -1 ? 'visuospatial' :
-                        'language';
-                    totals[section] += value;
-
-                    if (['orientation_day', 'orientation_date', 'orientation_month', 'orientation_year', 'orientation_season'].indexOf(field) !== -1) subGroups.orient_time += value;
-                    if (['orientation_floor', 'orientation_street', 'orientation_city', 'orientation_state', 'orientation_country'].indexOf(field) !== -1) subGroups.orient_place += value;
-                    if (field.indexOf('memory_') === 0) subGroups.retro_mem += value;
-                    if (field.indexOf('command_') === 0) subGroups.lang_cmd += value;
-                    if (field.indexOf('naming_') === 0) subGroups.lang_naming += value;
-                    if (field.indexOf('comprehension_') === 0) subGroups.lang_comp += value;
-                    if (field.indexOf('dots_') === 0) subGroups.visuo_dots += value;
-                    if (field.indexOf('letters_') === 0) subGroups.visuo_letters += value;
-                }
-            });
-
-            var grand = 0;
-            Object.keys(totals).forEach(function(section) {
-                var valStr = String(totals[section]);
-                var totalEl = document.getElementById('total_' + section);
-                var badgeEl = document.getElementById('badge_' + section);
-                var stickyEl = document.getElementById('sticky_' + section);
-                if (totalEl) totalEl.textContent = valStr;
-                if (badgeEl) badgeEl.textContent = valStr;
-                if (stickyEl) stickyEl.textContent = valStr;
-                grand += totals[section];
-            });
-
-            var subMap = {
-                orient_time_sub: subGroups.orient_time,
-                orient_place_sub: subGroups.orient_place,
-                retro_mem_sub: subGroups.retro_mem,
-                lang_cmd_sub: subGroups.lang_cmd,
-                lang_naming_sub: subGroups.lang_naming,
-                lang_comp_sub: subGroups.lang_comp,
-                visuo_dots_sub: subGroups.visuo_dots,
-                visuo_letters_sub: subGroups.visuo_letters
-            };
-            Object.keys(subMap).forEach(function(id) {
-                var el = document.getElementById(id);
-                if (el) el.textContent = String(subMap[id]);
-            });
-
-            var grandStr = String(grand);
-            var totalAllEl = document.getElementById('total_all');
-            var stickyTotalEl = document.getElementById('sticky_total');
-            if (totalAllEl) totalAllEl.textContent = grandStr;
-            if (stickyTotalEl) stickyTotalEl.textContent = grandStr;
-
-            var interpretation = '82-Below - Abnormal Cognitive Function';
-            var interpretationClass = 'text-danger';
-            if (grand >= 88) {
-                interpretation = '88-100 - Normal Cognitive Function';
-                interpretationClass = 'text-success';
-            } else if (grand >= 83) {
-                interpretation = '83-87 - Borderline/ Mild Cognitive Impairment';
-                interpretationClass = 'text-warning';
-            }
-
-            var interpretationEl = document.getElementById('ace_iii_interpretation');
-            if (interpretationEl) {
-                interpretationEl.textContent = interpretation;
-                interpretationEl.className = 'fw-bold ' + interpretationClass;
-            }
-        }
-
-        scores.forEach(function(input) {
-            input.addEventListener('input', updateTotals);
-        });
-        updateTotals();
-
-        /* =========================================================
-           ROBUST AUTOSAVE ENGINE
-           ========================================================= */
-        var autosaveTimeout = null;
-        var isAutosaving = false;
-        var isDirty = false;
-        var pendingAutosave = false;
-        var isSubmitting = false;
-
-        function setAutosaveStatus(message, stateClass) {
-            if (!statusEl) return;
-            statusEl.textContent = message;
-            statusEl.className = 'ace-autosave-badge' + (stateClass ? ' ' + stateClass : '');
-        }
-
-        function syncEditIdInUrl(draftId) {
-            if (!draftId || !window.history || !window.history.replaceState) return;
-            try {
-                var url = new URL(window.location.href);
-                if (url.searchParams.get('edit_id') !== String(draftId)) {
-                    url.searchParams.set('edit_id', String(draftId));
-                    window.history.replaceState(null, '', url.toString());
-                }
-            } catch (e) {
-                // Ignore URL update error in older browsers
-            }
-        }
-
-        function autosaveDraft() {
-            if (isSubmitting || !isDirty) return;
-
-            if (isAutosaving) {
-                pendingAutosave = true;
-                return;
-            }
-
-            var patient = aceForm.querySelector('[name="patient_id"]');
-            if (!patient || !patient.value) {
-                setAutosaveStatus('Select patient to autosave', 'is-error');
-                return;
-            }
-
-            isAutosaving = true;
-            isDirty = false;
-            setAutosaveStatus('Saving draft...', 'is-saving');
-
-            var formData = new FormData(aceForm);
-            formData.append('autosave_ace_iii', '1');
-
-            fetch(window.location.href, {
-                method: 'POST',
-                body: formData,
-                credentials: 'same-origin',
-                headers: {
-                    'X-Requested-With': 'XMLHttpRequest',
-                    'Accept': 'application/json'
-                }
-            })
-            .then(function(response) {
-                return response.text().then(function(text) {
-                    var data;
-                    try {
-                        data = JSON.parse(text);
-                    } catch (err) {
-                        throw new Error('Invalid server response (HTTP ' + response.status + ')');
-                    }
-                    if (!response.ok || !data.ok) {
-                        throw new Error(data.message || ('Autosave failed (HTTP ' + response.status + ')'));
-                    }
-                    return data;
-                });
-            })
-            .then(function(data) {
-                if (data.draft_id) {
-                    draftIdInput.value = String(data.draft_id);
-                    syncEditIdInUrl(data.draft_id);
-                }
-                if (!pendingAutosave && !isDirty) {
-                    setAutosaveStatus('Draft saved at ' + data.saved_at, 'is-saved');
-                }
-            })
-            .catch(function(error) {
-                isDirty = true; // Keep dirty so next attempt retries
-                setAutosaveStatus(error.message || 'Draft autosave failed', 'is-error');
-            })
-            .finally(function() {
-                isAutosaving = false;
-                if (pendingAutosave) {
-                    pendingAutosave = false;
-                    isDirty = true;
-                    autosaveDraft();
-                }
-            });
-        }
-
-        function queueAutosave() {
-            if (isSubmitting) return;
-            isDirty = true;
-            setAutosaveStatus('Unsaved changes...', 'is-dirty');
-            clearTimeout(autosaveTimeout);
-            autosaveTimeout = setTimeout(autosaveDraft, 1200);
-        }
-
-        // Bind input & change events on all form fields
-        aceForm.querySelectorAll('input, textarea, select').forEach(function(control) {
-            if (control.type === 'hidden') return;
-            control.addEventListener('input', queueAutosave);
-            control.addEventListener('change', queueAutosave);
-        });
-
-        // Canvas Drawing Setup (connected with queueAutosave)
-        document.querySelectorAll('.ace-canvas').forEach(function(canvas) {
-            var context = canvas.getContext('2d');
-            var hidden = document.querySelector('input[name="answers[drawing_' + canvas.dataset.drawing + ']"]');
-            var clearBtn = canvas.closest('.ace-canvas-card').querySelector('.ace-clear');
-
-            function fitCanvas() {
-                var ratio = window.devicePixelRatio || 1;
-                var width = canvas.clientWidth || 380;
-                var height = 190;
-                var previous = hidden.value;
-                canvas.width = width * ratio;
-                canvas.height = height * ratio;
-                context.setTransform(1, 0, 0, 1, 0, 0);
-                context.scale(ratio, ratio);
-                context.lineWidth = 3;
-                context.lineCap = 'round';
-                context.strokeStyle = '#0f172a';
-                if (previous) {
-                    var image = new Image();
-                    image.onload = function() {
-                        context.drawImage(image, 0, 0, width, height);
-                    };
-                    image.src = previous;
-                }
-            }
-            fitCanvas();
-
-            var drawing = false;
-
-            function point(event) {
-                var rect = canvas.getBoundingClientRect();
-                return {
-                    x: event.clientX - rect.left,
-                    y: event.clientY - rect.top
-                };
-            }
-
-            canvas.addEventListener('pointerdown', function(event) {
-                drawing = true;
-                canvas.setPointerCapture(event.pointerId);
-                var p = point(event);
-                context.beginPath();
-                context.moveTo(p.x, p.y);
-            });
-
-            canvas.addEventListener('pointermove', function(event) {
-                if (!drawing) return;
-                var p = point(event);
-                context.lineTo(p.x, p.y);
-                context.stroke();
-            });
-
-            function finishDrawing() {
-                if (!drawing) return;
-                drawing = false;
-                hidden.value = canvas.toDataURL('image/png');
-                queueAutosave();
-            }
-
-            canvas.addEventListener('pointerup', finishDrawing);
-            canvas.addEventListener('pointercancel', finishDrawing);
-
-            if (clearBtn) {
-                clearBtn.addEventListener('click', function() {
-                    context.clearRect(0, 0, canvas.width, canvas.height);
-                    hidden.value = '';
-                    queueAutosave();
-                });
-            }
-        });
-
-        // Backup interval: only fires if there are unsaved changes
-        setInterval(function() {
-            if (isDirty && !isAutosaving && !isSubmitting) {
-                autosaveDraft();
-            }
-        }, 20000);
-
-        // Disable autosave & unload warning on final submit
-        aceForm.addEventListener('submit', function() {
-           
-            isSubmitting = true;
-            isDirty = false;
-            clearTimeout(autosaveTimeout);
-        });
-
-        // Warn user if leaving with unsaved changes
-        window.addEventListener('beforeunload', function(event) {
-            if (isDirty && !isSubmitting) {
-                event.preventDefault();
-                event.returnValue = '';
-            }
-        });
-    });
+window.aceIiiConfig = {
+    isPatient: <?php echo $is_patient ? 'true' : 'false'; ?>
+};
 </script>
+<script src="assets/js/ace-iii-assessments.js"></script>
 <?php require 'layout/footer.php'; ?>
