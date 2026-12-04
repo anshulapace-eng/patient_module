@@ -1,0 +1,254 @@
+.border-teal {
+    border-color: #0f766e !important;
+}
+
+.bg-teal {
+    background-color: #0f766e !important;
+    color: #fff !important;
+}
+
+.text-teal {
+    color: #0f766e !important;
+}
+
+.btn-teal {
+    background-color: #0f766e;
+    border-color: #0f766e;
+    color: #fff;
+    box-shadow: 0 2px 6px rgba(15, 118, 110, 0.22);
+}
+
+.btn-teal:hover,
+.btn-teal:focus {
+    background-color: #115e59;
+    border-color: #115e59;
+    color: #fff;
+}
+
+/* Clean Modern Table */
+#assessmentsTable {
+    margin-top: 12px !important;
+    margin-bottom: 12px !important;
+    border-collapse: separate;
+    border-spacing: 0;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    overflow: hidden;
+}
+
+#assessmentsTable thead th {
+    background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+    color: #334155;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    border-bottom: 2px solid #cbd5e1;
+    padding: 0.78rem 0.9rem !important;
+    white-space: nowrap;
+}
+
+#assessmentsTable tbody td {
+    padding: 0.68rem 0.9rem !important;
+    vertical-align: middle;
+    border-bottom: 1px solid #f1f5f9;
+    font-size: 14px;
+    white-space: nowrap;
+}
+
+#assessmentsTable tbody tr {
+    transition: background-color 0.15s ease;
+}
+
+#assessmentsTable tbody tr:hover {
+    background-color: #f0fdfa !important;
+}
+
+#assessmentsTable tbody tr:last-child td {
+    border-bottom: none;
+}
+
+/* Badges */
+.badge-code {
+    background-color: #f0fdfa;
+    color: #0f766e;
+    border: 1px solid #99f6e4;
+    font-weight: 700;
+    font-size: 12px;
+    padding: 0.3rem 0.65rem;
+    border-radius: 6px;
+}
+
+.badge-score {
+    background-color: #f8fafc;
+    color: #0f172a;
+    border: 1px solid #e2e8f0;
+    font-weight: 700;
+    font-size: 13px;
+    padding: 0.25rem 0.65rem;
+    border-radius: 6px;
+}
+
+.status-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-right: 6px;
+}
+
+/* Green Info Icon for Description Tooltip */
+.desc-info-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #15803d;
+    font-size: 20px;
+    cursor: pointer;
+    transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.desc-info-icon:hover {
+    color: #166534;
+    transform: scale(1.15);
+}
+
+.tooltip-inner {
+    max-width: 300px !important;
+    text-align: left !important;
+    padding: 8px 12px !important;
+    font-size: 12.5px !important;
+    line-height: 1.45 !important;
+    background-color: #0f172a !important;
+    border-radius: 8px !important;
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.25);
+}
+
+/* Action Buttons */
+.btn-action-soft {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    font-size: 15px;
+    border: 1px solid transparent;
+    transition: all 0.15s ease;
+}
+
+/* Active Status Button -> Green */
+.btn-action-status-active {
+    background-color: #dcfce7;
+    color: #15803d;
+    border-color: #86efac;
+}
+
+.btn-action-status-active:hover {
+    background-color: #15803d;
+    color: #fff;
+}
+
+/* Inactive Status Button -> Red */
+.btn-action-status-inactive {
+    background-color: #fee2e2;
+    color: #dc2626;
+    border-color: #fca5a5;
+}
+
+.btn-action-status-inactive:hover {
+    background-color: #dc2626;
+    color: #fff;
+}
+
+/* Edit Button -> Blue */
+.btn-action-edit {
+    background-color: #eff6ff;
+    color: #2563eb;
+    border-color: #bfdbfe;
+}
+
+.btn-action-edit:hover {
+    background-color: #2563eb;
+    color: #fff;
+}
+
+/* Delete Button -> Red */
+.btn-action-delete {
+    background-color: #fef2f2;
+    color: #dc2626;
+    border-color: #fecaca;
+}
+
+.btn-action-delete:hover {
+    background-color: #dc2626;
+    color: #fff;
+}
+
+/* Confirm Modal Icon Circle */
+.confirm-icon-circle {
+    width: 54px;
+    height: 54px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 24px;
+    margin-bottom: 12px;
+}
+
+/* Validation Red Input & Error Text */
+#assessmentForm .form-control.is-invalid {
+    border-color: #dc2626 !important;
+    background-color: #fef2f2 !important;
+    box-shadow: 0 0 0 0.18rem rgba(220, 38, 38, 0.15) !important;
+}
+
+#assessmentForm .field-error {
+    display: none;
+    color: #dc2626;
+    font-size: 12px;
+    font-weight: 500;
+    margin-top: 3px;
+}
+
+#assessmentForm .form-control.is-invalid + .field-error {
+    display: block;
+}
+
+/* Client-side Validation Error Toast */
+.asmt-js-toast {
+    position: fixed;
+    top: 20px;
+    right: 20px;
+    z-index: 1090;
+    min-width: 280px;
+    max-width: 380px;
+    background: #dc2626;
+    color: #ffffff;
+    padding: 12px 16px;
+    border-radius: 10px;
+    box-shadow: 0 10px 25px rgba(220, 38, 38, 0.3);
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13.5px;
+    font-weight: 600;
+}
+
+.asmt-js-toast-close {
+    background: transparent;
+    border: none;
+    color: #ffffff;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0;
+    opacity: 0.85;
+}
+
+.asmt-js-toast-close:hover {
+    opacity: 1;
+}

@@ -1,189 +1,466 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 ob_start();
-
 require 'config.php';
+require_once 'includes/toast-helper.php';
 
-if (!isset($_SESSION['user_login']) || ($_SESSION['role'] ?? 0) != 1) {
+if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
     header('Location: login.php');
     exit;
 }
 
 $page_title = 'Assigned Assessments - Vimhans Academic';
-$assignments = [];
-$load_error = '';
 
-if (isset($conn)) {
-    $query = "SELECT
-        aa.id AS assignment_id,
-        aa.patient_id,
-        aa.assessment_id,
-        aa.status AS assignment_status,
-        aa.assigned_date,
-        TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(NULLIF(u.last_name, '.'), ''))) AS patient_name,
-        u.phone,
-        u.email,
-        a.title AS assessment_title,
-        a.description AS assessment_description,
-        ar.total_score,
-        ar.status_text AS result_status,
-        ar.assessment_date AS completed_date
-    FROM assigned_assessments aa
-    INNER JOIN users u ON u.id = aa.patient_id
-        AND u.role_id = 2
-        AND u.patient_id = " . PATIENT_SCOPE_ID . "
-    INNER JOIN assessments a ON a.id = aa.assessment_id
-    LEFT JOIN assessment_responses ar ON ar.id = (
-        SELECT response.id
-        FROM assessment_responses response
-                WHERE response.assignment_id = aa.id
-        ORDER BY response.id DESC
-        LIMIT 1
-    )
-    ORDER BY aa.id DESC";
+if (!isset($_SESSION['assigned_csrf'])) {
+    $_SESSION['assigned_csrf'] = bin2hex(random_bytes(32));
+}
 
-    if ($result = $conn->query($query)) {
-        while ($row = $result->fetch_assoc()) {
-            $assignments[] = $row;
+// 1. Ensure `access_token` column exists & backfill missing tokens
+$col_chk = $conn->query("SHOW COLUMNS FROM assigned_assessments LIKE 'access_token'");
+if ($col_chk && $col_chk->num_rows === 0) {
+    $conn->query("ALTER TABLE assigned_assessments ADD COLUMN access_token VARCHAR(64) NULL UNIQUE AFTER status");
+}
+
+$missing_res = $conn->query("SELECT id FROM assigned_assessments WHERE access_token IS NULL OR access_token = ''");
+if ($missing_res && $missing_res->num_rows > 0) {
+    $upd = $conn->prepare("UPDATE assigned_assessments SET access_token = ? WHERE id = ? LIMIT 1");
+    while ($m = $missing_res->fetch_assoc()) {
+        $tok = bin2hex(random_bytes(16));
+        $mid = (int) $m['id'];
+        $upd->bind_param('si', $tok, $mid);
+        $upd->execute();
+    }
+    $upd->close();
+}
+
+// 2. Handle Delete / Revoke Assignment
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delete_assignment') {
+    $csrf = $_POST['csrf_token'] ?? '';
+    $del_id = (int) ($_POST['assign_id'] ?? 0);
+
+    if (is_string($csrf) && hash_equals($_SESSION['assigned_csrf'], $csrf) && $del_id > 0) {
+        $del_stmt = $conn->prepare("DELETE FROM assigned_assessments WHERE id = ? LIMIT 1");
+        if ($del_stmt) {
+            $del_stmt->bind_param('i', $del_id);
+            if ($del_stmt->execute() && $del_stmt->affected_rows > 0) {
+                $_SESSION['success_msg'] = 'Assigned assessment removed successfully.';
+            } else {
+                $_SESSION['error_msg'] = 'Record not found or already removed.';
+            }
+            $del_stmt->close();
         }
     } else {
-        $load_error = 'Assignment records could not be loaded. Please check the database tables.';
+        $_SESSION['error_msg'] = 'Invalid request. Please try again.';
+    }
+    header('Location: assigned-assessments.php');
+    exit;
+}
+
+function build_assigned_url(string $form_url, string $token): string {
+    $scheme   = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $host     = $_SERVER['HTTP_HOST'] ?? 'localhost';
+    $base_dir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '')), '/');
+    $target   = trim($form_url) !== '' ? ltrim(trim($form_url), '/') : 'take-assessment.php';
+    $sep      = (strpos($target, '?') !== false) ? '&' : '?';
+    return "{$scheme}://{$host}{$base_dir}/{$target}{$sep}token=" . urlencode($token);
+}
+
+// 3. Filters
+$filter_status = trim((string) ($_GET['status'] ?? ''));
+$filter_asmt   = (int) ($_GET['assessment_id'] ?? 0);
+
+// Fetch Assessments for Filter Dropdown
+$asmt_list = [];
+$a_res = $conn->query("SELECT id, title, code FROM assessments ORDER BY title ASC");
+if ($a_res) {
+    while ($a = $a_res->fetch_assoc()) {
+        $asmt_list[] = $a;
     }
 }
 
-$total_assignments = count($assignments);
-$completed_count = 0;
-$pending_count = 0;
-foreach ($assignments as $assignment) {
-    if ($assignment['assignment_status'] === 'completed' || !empty($assignment['completed_date'])) {
-        $completed_count++;
-    } else {
-        $pending_count++;
+// 4. Fetch Assigned Assessments (DESC order — latest on top)
+$where  = [];
+$params = [];
+$types  = '';
+
+if ($filter_status !== '' && in_array($filter_status, ['Pending', 'Completed'], true)) {
+    $where[]  = 'aa.status = ?';
+    $params[] = $filter_status;
+    $types   .= 's';
+}
+if ($filter_asmt > 0) {
+    $where[]  = 'aa.assessment_id = ?';
+    $params[] = $filter_asmt;
+    $types   .= 'i';
+}
+
+$sql = "
+    SELECT aa.id, aa.status, aa.assigned_date, aa.access_token,
+           u.first_name, u.last_name, u.phone, u.email,
+           a.title AS assessment_title, a.code AS assessment_code, a.form_url
+    FROM assigned_assessments aa
+    INNER JOIN users u ON u.id = aa.patient_id
+    INNER JOIN assessments a ON a.id = aa.assessment_id
+";
+if (!empty($where)) {
+    $sql .= ' WHERE ' . implode(' AND ', $where);
+}
+$sql .= ' ORDER BY aa.id DESC';
+
+$records = [];
+if (!empty($params)) {
+    $stmt = $conn->prepare($sql);
+    $stmt->bind_param($types, ...$params);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    while ($row = $res->fetch_assoc()) {
+        $records[] = $row;
+    }
+    $stmt->close();
+} else {
+    $res = $conn->query($sql);
+    if ($res) {
+        while ($row = $res->fetch_assoc()) {
+            $records[] = $row;
+        }
     }
 }
+
+// Overall KPI counts
+$kpi = ['total' => 0, 'pending' => 0, 'completed' => 0];
+$kpi_res = $conn->query("
+    SELECT COUNT(*) AS total,
+           SUM(CASE WHEN LOWER(status) = 'completed' THEN 1 ELSE 0 END) AS completed,
+           SUM(CASE WHEN LOWER(status) != 'completed' THEN 1 ELSE 0 END) AS pending
+    FROM assigned_assessments
+");
+if ($kpi_res && $k = $kpi_res->fetch_assoc()) {
+    $kpi['total']     = (int) ($k['total'] ?? 0);
+    $kpi['pending']   = (int) ($k['pending'] ?? 0);
+    $kpi['completed'] = (int) ($k['completed'] ?? 0);
+}
+
+$flash_success = $_SESSION['success_msg'] ?? '';
+$flash_error   = $_SESSION['error_msg'] ?? '';
+unset($_SESSION['success_msg'], $_SESSION['error_msg']);
 
 require 'layout/base.php';
+
+if ($flash_success !== '') render_app_toast('success', $flash_success, '', 3500);
+if ($flash_error !== '')   render_app_toast('error', $flash_error, '', 4000);
 ?>
 
 <style>
-    .records-wrap { max-width: 1240px; margin: 0 auto; padding: 28px 20px 42px; }
-    .records-header { display: flex; justify-content: space-between; align-items: flex-end; gap: 18px; margin-bottom: 22px; }
-    .records-header h1 { margin: 0 0 6px; font-size: 27px; font-weight: 800; color: #0f172a; }
-    .records-header p { margin: 0; color: #64748b; font-size: 14px; }
-    .records-action { display: inline-flex; align-items: center; gap: 8px; padding: 11px 15px; border-radius: 8px; background: #0f766e; color: #fff; text-decoration: none; font-size: 13px; font-weight: 700; }
-    .records-action:hover { background: #115e59; color: #fff; }
-    .summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 20px; }
-    .summary-card, .records-panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; box-shadow: 0 4px 14px rgba(15, 23, 42, .04); }
-    .summary-card { padding: 17px 18px; }
-    .summary-label { display: block; color: #64748b; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
-    .summary-value { display: block; margin-top: 7px; color: #0f172a; font-size: 25px; font-weight: 800; }
-    .records-panel { overflow: hidden; }
-    .panel-top { display: flex; justify-content: space-between; align-items: center; gap: 15px; padding: 17px 20px; border-bottom: 1px solid #e2e8f0; }
-    .panel-top h2 { margin: 0; color: #0f172a; font-size: 16px; font-weight: 800; }
-    .records-table { width: 100%; border-collapse: collapse; }
-    .records-table th, .records-table td { padding: 14px 16px; border-bottom: 1px solid #f1f5f9; text-align: left; vertical-align: middle; font-size: 13px; }
-    .records-table th { color: #64748b; background: #f8fafc; font-size: 10px; text-transform: uppercase; letter-spacing: .05em; white-space: nowrap; }
-    .records-table td { color: #334155; }
-    .patient-name { display: block; color: #0f172a; font-weight: 700; }
-    .patient-meta, .assessment-meta { display: block; margin-top: 3px; color: #94a3b8; font-size: 11px; }
-    .assessment-title { color: #0f172a; font-weight: 700; }
-    .status-pill { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border-radius: 6px; font-size: 10px; font-weight: 800; white-space: nowrap; }
-    .status-completed { background: #dcfce7; color: #15803d; }
-    .status-pending { background: #fef3c7; color: #a16207; }
-    .result-text { color: #0f766e; font-weight: 700; }
-    .muted { color: #94a3b8; }
-    .record-link { color: #0f766e; font-weight: 700; text-decoration: none; white-space: nowrap; }
-    .record-link:hover { color: #115e59; text-decoration: underline; }
-    .empty-state { padding: 46px 20px; text-align: center; color: #64748b; font-size: 13px; }
-    .error-state { margin: 20px; padding: 13px 15px; border-radius: 8px; color: #991b1b; background: #fef2f2; border: 1px solid #fecaca; font-size: 13px; }
-    #assignmentTable_wrapper { padding: 0 20px 20px; overflow: visible; }
-    #assignmentTable_wrapper > .row { margin-right: 0; margin-left: 0; }
-    #assignmentTable_wrapper .dataTables_length,
-    #assignmentTable_wrapper .dataTables_filter { padding-top: 15px; padding-bottom: 5px; }
-    #assignmentTable_wrapper .dataTables_filter { text-align: right; }
-    #assignmentTable_wrapper .dataTables_filter input { width: 220px; margin-left: 8px; }
-    #assignmentTable_wrapper .dataTables_info { padding-top: 14px; color: #64748b; font-size: 13px; }
-    #assignmentTable_wrapper .dataTables_paginate { padding-top: 8px; }
-    #assignmentTable_wrapper .pagination { justify-content: flex-end; flex-wrap: wrap; gap: 2px; margin: 0; }
-    #assignmentTable_wrapper .page-link { min-width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; margin: 0; border: 1px solid #e2e8f0; color: #475569; }
-    #assignmentTable_wrapper .page-item:first-child .page-link { border-radius: 8px 0 0 8px; }
-    #assignmentTable_wrapper .page-item:last-child .page-link { border-radius: 0 8px 8px 0; }
-    #assignmentTable_wrapper .page-item.active .page-link { color: #fff; background: #4f46e5; border-color: #4f46e5; }
-    #assignmentTable_wrapper .page-item.disabled .page-link { color: #94a3b8; background: #f8fafc; }
-    @media (max-width: 900px) { .records-table th:nth-child(3), .records-table td:nth-child(3), .records-table th:nth-child(6), .records-table td:nth-child(6) { display: none; } }
-    @media (max-width: 600px) { #assignmentTable_wrapper { padding: 0 12px 15px; } #assignmentTable_wrapper .dataTables_filter { text-align: left; } #assignmentTable_wrapper .dataTables_filter input { width: 100%; margin: 5px 0 0; } #assignmentTable_wrapper .dataTables_info { text-align: center; } #assignmentTable_wrapper .dataTables_paginate { display: flex; justify-content: center; } #assignmentTable_wrapper .pagination { justify-content: center; } .records-wrap { padding: 20px 12px 30px; } .records-header { align-items: flex-start; flex-direction: column; } .summary-grid { gap: 8px; } .summary-card { padding: 13px; } .summary-value { font-size: 21px; } .panel-top { align-items: stretch; flex-direction: column; } .records-table th, .records-table td { padding: 12px 10px; } .records-table th:nth-child(4), .records-table td:nth-child(4), .records-table th:nth-child(5), .records-table td:nth-child(5) { display: none; } }
+    .border-teal { border-color: #0f766e !important; }
+    .bg-teal { background-color: #0f766e !important; color: #fff !important; }
+    .text-teal { color: #0f766e !important; }
+    .btn-teal { background-color: #0f766e; border-color: #0f766e; color: #fff; font-weight: 600; }
+    .btn-teal:hover, .btn-teal:focus { background-color: #115e59; border-color: #115e59; color: #fff; }
+
+    .kpi-card {
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        background: #fff;
+        padding: 14px 18px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+    .kpi-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 10px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 18px;
+    }
+
+    #assignedTable {
+        border-collapse: separate;
+        border-spacing: 0;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        overflow: hidden;
+    }
+    #assignedTable thead th {
+        background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+        color: #334155;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        border-bottom: 2px solid #cbd5e1;
+        padding: 0.75rem 0.85rem !important;
+        white-space: nowrap;
+    }
+    #assignedTable tbody td {
+        padding: 0.7rem 0.85rem !important;
+        vertical-align: middle;
+        border-bottom: 1px solid #f1f5f9;
+        font-size: 13.5px;
+    }
+    #assignedTable tbody tr:hover { background-color: #f0fdfa !important; }
+
+    .badge-code {
+        background: #f0fdfa;
+        color: #0f766e;
+        border: 1px solid #99f6e4;
+        font-weight: 700;
+        font-size: 11px;
+        padding: 2px 7px;
+        border-radius: 5px;
+    }
+    .link-preview-input {
+        max-width: 190px;
+        font-size: 11.5px;
+        background: #f8fafc;
+        color: #475569;
+    }
+    .act-btn {
+        padding: 4px 8px;
+        font-size: 12px;
+        font-weight: 600;
+        border-radius: 6px;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+    }
 </style>
 
-<div class="records-wrap">
-    <div class="records-header">
-        <div>
-            <h1>Assigned Assessments</h1>
-            <p>View every patient assessment assignment and its latest response.</p>
+<div class="container-xl py-3">
+
+    <!-- Page Header -->
+    <div class="card border-0 border-top border-4 border-teal shadow-sm rounded-3 mb-3">
+        <div class="card-body py-3 px-3 px-md-4 d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <div>
+                <h1 class="h5 fw-bold text-dark mb-0">Assigned Assessments</h1>
+                <p class="text-muted small mb-0">View all patient assessment assignments, status, and shareable links.</p>
+            </div>
+            <a href="assign-assessments.php" class="btn btn-teal btn-sm px-3 py-2">
+                <i class="bi bi-plus-lg me-1"></i> Assign Assessment
+            </a>
         </div>
-        <a class="records-action" href="assign-assessments.php"><i class="bi bi-plus-lg" aria-hidden="true"></i> New assignment</a>
     </div>
 
-    <div class="summary-grid">
-        <div class="summary-card"><span class="summary-label">All assignments</span><strong class="summary-value"><?php echo $total_assignments; ?></strong></div>
-        <div class="summary-card"><span class="summary-label">Pending responses</span><strong class="summary-value"><?php echo $pending_count; ?></strong></div>
-        <div class="summary-card"><span class="summary-label">Completed responses</span><strong class="summary-value"><?php echo $completed_count; ?></strong></div>
+    <!-- Summary KPI Row -->
+    <div class="row g-3 mb-3">
+        <div class="col-md-4">
+            <div class="kpi-card shadow-sm">
+                <div>
+                    <div class="text-muted small fw-semibold text-uppercase">Total Assigned</div>
+                    <div class="h4 fw-bold text-dark mb-0"><?php echo $kpi['total']; ?></div>
+                </div>
+                <div class="kpi-icon bg-teal"><i class="bi bi-clipboard2-check"></i></div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="kpi-card shadow-sm">
+                <div>
+                    <div class="text-muted small fw-semibold text-uppercase">Pending</div>
+                    <div class="h4 fw-bold text-warning-emphasis mb-0"><?php echo $kpi['pending']; ?></div>
+                </div>
+                <div class="kpi-icon bg-warning-subtle text-warning-emphasis"><i class="bi bi-hourglass-split"></i></div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="kpi-card shadow-sm">
+                <div>
+                    <div class="text-muted small fw-semibold text-uppercase">Completed</div>
+                    <div class="h4 fw-bold text-success mb-0"><?php echo $kpi['completed']; ?></div>
+                </div>
+                <div class="kpi-icon bg-success-subtle text-success"><i class="bi bi-check2-circle"></i></div>
+            </div>
+        </div>
     </div>
 
-    <section class="records-panel">
-        <div class="panel-top">
-            <h2>Assignment records</h2>
+    <!-- Filter Bar -->
+    <div class="card border-0 shadow-sm rounded-3 mb-3">
+        <div class="card-body py-2 px-3 px-md-4">
+            <form method="GET" class="row g-2 align-items-end">
+                <div class="col-md-5">
+                    <label class="form-label small fw-semibold text-secondary mb-1">Filter by Assessment</label>
+                    <select name="assessment_id" class="form-select form-select-sm">
+                        <option value="0">All Assessments</option>
+                        <?php foreach ($asmt_list as $a): ?>
+                            <option value="<?php echo (int) $a['id']; ?>" <?php echo $filter_asmt === (int) $a['id'] ? 'selected' : ''; ?>>
+                                <?php echo htmlspecialchars($a['title']); ?>
+                                <?php echo !empty($a['code']) ? ' (' . htmlspecialchars($a['code']) . ')' : ''; ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label small fw-semibold text-secondary mb-1">Status</label>
+                    <select name="status" class="form-select form-select-sm">
+                        <option value="">All Status</option>
+                        <option value="Pending" <?php echo $filter_status === 'Pending' ? 'selected' : ''; ?>>Pending</option>
+                        <option value="Completed" <?php echo $filter_status === 'Completed' ? 'selected' : ''; ?>>Completed</option>
+                    </select>
+                </div>
+                <div class="col-md-4 d-flex gap-2">
+                    <button type="submit" class="btn btn-teal btn-sm px-3">
+                        <i class="bi bi-funnel me-1"></i> Apply
+                    </button>
+                    <a href="assigned-assessments.php" class="btn btn-outline-secondary btn-sm px-3">
+                        <i class="bi bi-arrow-counterclockwise me-1"></i> Reset
+                    </a>
+                </div>
+            </form>
         </div>
+    </div>
 
-        <?php if ($load_error): ?>
-            <div class="error-state"><?php echo htmlspecialchars($load_error); ?></div>
-        <?php elseif (empty($assignments)): ?>
-            <div class="empty-state">No assessment assignments found.</div>
-        <?php else: ?>
+    <!-- Main Data Table -->
+    <div class="card border-0 shadow-sm rounded-3">
+        <div class="card-body p-3 p-md-4">
             <div class="table-responsive">
-                <table class="table table-hover table-striped align-middle mb-0 records-table custom-datatable" id="assignmentTable">
+                <table class="table align-middle w-100 custom-datatable" id="assignedTable" data-order='[]'>
                     <thead>
                         <tr>
-                            <th>Patient</th>
+                            <th class="text-center" style="width: 60px;">Sr. No.</th>
+                            <th>Patient Details</th>
                             <th>Assessment</th>
-                            <th>Assigned date</th>
-                            <th>Assignment</th>
-                            <th>Latest result</th>
-                            <th>Completed date</th>
-                            <th class="no-sort">View</th>
+                            <th class="text-center" style="width: 140px;">Assigned Date</th>
+                            <th class="text-center" style="width: 105px;">Status</th>
+                            <th>Assessment Link</th>
+                            <th class="text-center" style="width: 75px;">Action</th>
                         </tr>
                     </thead>
                     <tbody>
-                    <?php foreach ($assignments as $assignment):
-                        $is_completed = $assignment['assignment_status'] === 'completed' || !empty($assignment['completed_date']);
-                    ?>
-                        <tr>
-                            <td>
-                                <span class="patient-name"><?php echo htmlspecialchars($assignment['patient_name'] ?: 'Unnamed patient'); ?></span>
-                                <span class="patient-meta"><?php echo htmlspecialchars($assignment['phone'] ?: ($assignment['email'] ?: 'No contact')); ?></span>
-                            </td>
-                            <td>
-                                <span class="assessment-title"><?php echo htmlspecialchars($assignment['assessment_title']); ?></span>
-                               
-                            </td>
-                            <td><?php echo !empty($assignment['assigned_date']) ? date('d M Y', strtotime($assignment['assigned_date'])) : '<span class="muted">Not available</span>'; ?></td>
-                            <td><span class="status-pill <?php echo $is_completed ? 'status-completed' : 'status-pending'; ?>"><i class="bi <?php echo $is_completed ? 'bi-check-circle-fill' : 'bi-clock-fill'; ?>"></i><?php echo $is_completed ? 'Completed' : 'Pending'; ?></span></td>
-                            <td>
-                                <?php if ($assignment['result_status'] !== null): ?>
-                                    <span class="result-text"><?php echo htmlspecialchars($assignment['result_status']); ?></span><br>
-                                    <small>Score: <?php echo (int) $assignment['total_score']; ?></small>
-                                <?php else: ?>
-                                    <span class="muted">Not submitted</span>
-                                <?php endif; ?>
-                            </td>
-                            <td><?php echo !empty($assignment['completed_date']) ? date('d M Y', strtotime($assignment['completed_date'])) : '<span class="muted">-</span>'; ?></td>
-                            <td><a class="record-link" href="public-assessment-form.php?patient_id=<?php echo (int) $assignment['patient_id']; ?>">Open <i class="bi bi-arrow-right"></i></a></td>
-                        </tr>
-                    <?php endforeach; ?>
+                        <?php $sr = 1; 
+                        foreach ($records as $r):
+                            $full_name = trim(($r['first_name'] ?? '') . ' ' . (($r['last_name'] ?? '') === '.' ? '' : ($r['last_name'] ?? '')));
+                            $is_done   = strtolower((string) $r['status']) === 'completed';
+                            $share_url = build_assigned_url((string) ($r['form_url'] ?? ''), (string) $r['access_token']);
+                            $wa_phone  = preg_replace('/\D+/', '', (string) ($r['phone'] ?? ''));
+                            $wa_text   = urlencode("Hello {$full_name}, please complete your {$r['assessment_title']} assessment here: {$share_url}");
+                            $wa_url    = $wa_phone !== '' ? "https://wa.me/{$wa_phone}?text={$wa_text}" : "https://wa.me/?text={$wa_text}";
+                        ?>
+                            <tr>
+                                <td class="text-center fw-bold text-secondary"><?php echo $sr++; ?></td>
+
+                                <td>
+                                    <div class="fw-semibold text-dark"><?php echo htmlspecialchars($full_name); ?></div>
+                                    <div class="text-muted small">
+                                        <i class="bi bi-telephone me-1"></i><?php echo htmlspecialchars($r['phone'] ?? '-'); ?>
+                                        <?php if (!empty($r['email'])): ?>
+                                            <span class="ms-2"><i class="bi bi-envelope me-1"></i><?php echo htmlspecialchars($r['email']); ?></span>
+                                        <?php endif; ?>
+                                    </div>
+                                </td>
+
+                                <td>
+                                    <span class="fw-semibold text-dark"><?php echo htmlspecialchars($r['assessment_title']); ?></span>
+                                    <?php if (!empty($r['assessment_code'])): ?>
+                                        <span class="badge-code ms-1"><?php echo htmlspecialchars($r['assessment_code']); ?></span>
+                                    <?php endif; ?>
+                                </td>
+
+                                <td class="text-center text-muted small">
+                                    <?php echo !empty($r['assigned_date']) ? date('d M Y, h:i A', strtotime($r['assigned_date'])) : '-'; ?>
+                                </td>
+
+                                <td class="text-center">
+                                    <?php if ($is_done): ?>
+                                        <span class="badge rounded-pill bg-success-subtle text-success border border-success-subtle px-3 py-1">Completed</span>
+                                    <?php else: ?>
+                                        <span class="badge rounded-pill bg-warning-subtle text-warning-emphasis border border-warning-subtle px-3 py-1">Pending</span>
+                                    <?php endif; ?>
+                                </td>
+
+                                <td>
+                                    <div class="d-flex align-items-center gap-1 flex-nowrap">
+                                        <input type="text" class="form-control form-control-sm link-preview-input" value="<?php echo htmlspecialchars($share_url); ?>" readonly onclick="this.select()">
+                                        <button type="button" class="btn btn-outline-secondary act-btn btn-copy-link" data-link="<?php echo htmlspecialchars($share_url); ?>" title="Copy Link">
+                                            <i class="bi bi-clipboard"></i>
+                                        </button>
+                                        <a href="<?php echo htmlspecialchars($share_url); ?>" target="_blank" class="btn btn-outline-primary act-btn" title="Open Link">
+                                            <i class="bi bi-box-arrow-up-right"></i>
+                                        </a>
+                                        <a href="<?php echo htmlspecialchars($wa_url); ?>" target="_blank" class="btn btn-outline-success act-btn" title="Share on WhatsApp">
+                                            <i class="bi bi-whatsapp"></i>
+                                        </a>
+                                    </div>
+                                </td>
+
+                                <td class="text-center">
+                                    <button type="button"
+                                            class="btn btn-outline-danger act-btn btn-delete-assign"
+                                            data-id="<?php echo (int) $r['id']; ?>"
+                                            data-name="<?php echo htmlspecialchars($full_name . ' — ' . $r['assessment_title']); ?>"
+                                            title="Remove Assignment">
+                                        <i class="bi bi-trash"></i>
+                                    </button>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
                     </tbody>
                 </table>
             </div>
-        <?php endif; ?>
-    </section>
+        </div>
+    </div>
 </div>
 
-<?php require 'layout/footer.php'; ob_end_flush(); ?>
+<!-- Delete Confirmation Modal -->
+<div class="modal fade" id="deleteAssignModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-sm" style="max-width: 370px;">
+        <form method="POST" class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['assigned_csrf']); ?>">
+            <input type="hidden" name="action" value="delete_assignment">
+            <input type="hidden" name="assign_id" id="deleteAssignId" value="">
+
+            <div class="modal-body text-center p-4">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:48px;height:48px;font-size:20px;">
+                    <i class="bi bi-trash"></i>
+                </div>
+                <h5 class="fw-bold text-dark mb-1">Remove Assignment?</h5>
+                <p class="text-muted small mb-0" id="deleteAssignLabel"></p>
+            </div>
+            <div class="modal-footer border-0 bg-light justify-content-center gap-2 py-3">
+                <button type="button" class="btn btn-outline-secondary btn-sm fw-semibold px-4" data-bs-dismiss="modal">No</button>
+                <button type="submit" class="btn btn-danger btn-sm fw-semibold px-4">Yes, Remove</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<?php require 'layout/footer.php'; ?>
+<script>
+$(document).ready(function () {
+    // Keep DB DESC order, always number Sr. No. 1, 2, 3... (ASC)
+    if ($.fn.DataTable && $.fn.DataTable.isDataTable('#assignedTable')) {
+        const dt = $('#assignedTable').DataTable();
+        function updateSrNo() {
+            let i = 1;
+            dt.column(0, { search: 'applied', order: 'applied' }).nodes().each(function (cell) {
+                cell.innerHTML = i++;
+            });
+        }
+        dt.order([]).draw(false);
+        updateSrNo();
+        dt.on('order.dt search.dt draw.dt', updateSrNo);
+    }
+
+    // 1-Click Copy Link
+    $(document).on('click', '.btn-copy-link', function () {
+        const $btn = $(this);
+        const link = $btn.data('link');
+        navigator.clipboard.writeText(link).then(function () {
+            const orig = $btn.html();
+            $btn.html('<i class="bi bi-check2"></i>').addClass('btn-success text-white').removeClass('btn-outline-secondary');
+            setTimeout(function () {
+                $btn.html(orig).removeClass('btn-success text-white').addClass('btn-outline-secondary');
+            }, 1600);
+        });
+    });
+
+    // Delete Confirmation Modal
+    const deleteModal = new bootstrap.Modal(document.getElementById('deleteAssignModal'));
+    $(document).on('click', '.btn-delete-assign', function () {
+        $('#deleteAssignId').val($(this).data('id'));
+        $('#deleteAssignLabel').text($(this).data('name'));
+        deleteModal.show();
+    });
+});
+</script>
+<?php ob_end_flush(); ?>

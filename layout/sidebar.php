@@ -255,7 +255,8 @@
 
         $is_patient_portal_active = in_array($current_page, [
             'public-assessment-form.php',
-            'assign-assessments.php'
+            'assign-assessments.php',
+            'assigned-assessments.php'
         ], true);
 
         $is_bprs_active = in_array($current_page, [
@@ -269,16 +270,14 @@
             'bdi-assessment-records.php',
             'bdi-assessment-score.php'
         ], true)
-            || ($current_page === 'assessment-report.php' && $report_aid === 1)
-            || ($current_page === 'assigned-assessments.php' && $report_aid === 1);
+            || ($current_page === 'assessment-report.php' && $report_aid === 1);
 
         $is_bai_active = in_array($current_page, [
             'bai-assessments.php',
             'bai-assessment-records.php',
             'bai-assessment-score.php'
         ], true)
-            || ($current_page === 'assessment-report.php' && $report_aid === 2)
-            || ($current_page === 'assigned-assessments.php' && $report_aid === 2);
+            || ($current_page === 'assessment-report.php' && $report_aid === 2);
 
         $is_ace_iii_active = in_array($current_page, [
             'ace-iii-assessments.php',
@@ -308,6 +307,7 @@
         ], true);
 
         $is_question_bank_active = in_array($current_page, [
+            'assessments.php',
             'add-assessment-questions.php',
             'view-assessment-questions.php'
         ], true);
@@ -326,7 +326,7 @@
                 <span class="nav-text">All Records</span>
             </a>
 
-            <!-- Patient Portal (Patient Assessments + Assign Assessments) -->
+            <!-- Patient Portal (Patient Assessments + Assign Assessments + Assigned Assessments) -->
             <a class="nav-link <?= $is_patient_portal_active ? 'active' : ''; ?>" data-bs-toggle="collapse" href="#patientPortalCollapse" role="button" aria-expanded="<?= $is_patient_portal_active ? 'true' : 'false'; ?>" aria-controls="patientPortalCollapse">
                 <span class="nav-icon"><i class="bi bi-person-badge" aria-hidden="true"></i></span>
                 <span class="nav-text">Patient Portal</span>
@@ -344,6 +344,12 @@
                         <a class="nav-link <?= $current_page === 'assign-assessments.php' ? 'active' : ''; ?>" href="assign-assessments.php" <?= $current_page === 'assign-assessments.php' ? 'aria-current="page"' : ''; ?>>
                             <span class="nav-icon"><i class="bi bi-person-plus" aria-hidden="true"></i></span>
                             <span class="nav-text">Assign Assessments</span>
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link <?= $current_page === 'assigned-assessments.php' ? 'active' : ''; ?>" href="assigned-assessments.php" <?= $current_page === 'assigned-assessments.php' ? 'aria-current="page"' : ''; ?>>
+                            <span class="nav-icon"><i class="bi bi-clipboard2-check" aria-hidden="true"></i></span>
+                            <span class="nav-text">Assigned Assessments</span>
                         </a>
                     </li>
                 </ul>
@@ -489,12 +495,12 @@
                 </ul>
             </div>
 
-              <!-- Y-BOCS (Laravel ybox SSO) -->
+            <!-- Y-BOCS (Laravel ybox SSO) -->
             <a class="nav-link" href="http://127.0.0.1:8000/login" target="_blank" rel="noopener noreferrer" title="Y-BOCS Assessment">
-    <span class="nav-icon"><i class="bi bi-clipboard2-check-fill" aria-hidden="true"></i></span>
-    <span class="nav-text">Y-BOCS Assessment</span>
-    <i class="bi bi-box-arrow-up-right nav-arrow" aria-hidden="true"></i>
-</a>
+                <span class="nav-icon"><i class="bi bi-clipboard2-check-fill" aria-hidden="true"></i></span>
+                <span class="nav-text">Y-BOCS Assessment</span>
+                <i class="bi bi-box-arrow-up-right nav-arrow" aria-hidden="true"></i>
+            </a>
 
             <div class="sidebar-section-label">Management</div>
 
@@ -506,6 +512,12 @@
             </a>
             <div class="collapse <?= $is_question_bank_active ? 'show' : ''; ?>" id="questionBankCollapse" data-bs-parent="#sidebarAccordion">
                 <ul class="nav flex-column sidebar-submenu">
+                    <li class="nav-item">
+                        <a class="nav-link <?= $current_page === 'assessments.php' ? 'active' : ''; ?>" href="assessments.php" <?= $current_page === 'assessments.php' ? 'aria-current="page"' : ''; ?>>
+                            <span class="nav-icon"><i class="bi bi-folder-plus" aria-hidden="true"></i></span>
+                            <span class="nav-text">Create Assessment</span>
+                        </a>
+                    </li>
                     <li class="nav-item">
                         <a class="nav-link <?= $current_page === 'add-assessment-questions.php' ? 'active' : ''; ?>" href="add-assessment-questions.php">
                             <span class="nav-icon"><i class="bi bi-plus-square" aria-hidden="true"></i></span>
