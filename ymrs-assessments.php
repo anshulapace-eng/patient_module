@@ -6,9 +6,24 @@ require 'ymrs-assessment-items.php';
 require 'ymrs-assessment-schema.php';
 require 'assessment-demographics.php';
 require 'assessment-session.php';
+require_once 'assessment-token.php';
 require_once 'includes/toast-helper.php';
 
-if (!isset($_SESSION['user_login']) || (int)($_SESSION['role'] ?? 0) !== 1) {
+$assessment_token = is_string($_GET['token'] ?? null) ? trim($_GET['token']) : '';
+$token_assignment = null;
+$is_token_mode = $assessment_token !== '';
+$is_token_completed = false;
+if ($is_token_mode) {
+    $token_assignment = assessment_token_resolve($conn, $assessment_token, basename(__FILE__));
+    $is_token_completed = ($token_assignment['status'] ?? '') === 'completed';
+    if (!in_array($token_assignment['status'] ?? '', ['valid', 'completed'], true)) {
+        http_response_code(($token_assignment['status'] ?? '') === 'error' ? 500 : 403);
+        exit('This assessment link is invalid or unavailable.');
+    }
+    assessment_token_prevent_caching();
+}
+
+if (!$is_token_mode && (!isset($_SESSION['user_login']) || (int)($_SESSION['role'] ?? 0) !== 1)) {
     header('Location: login.php');
     exit;
 }
@@ -22,7 +37,9 @@ $error_msg = '';
 $score_errors = [];
 $submitted_scores = is_array($_POST['scores'] ?? null) ? $_POST['scores'] : [];
 $form_patient_input = $_POST['patient_id'] ?? '';
-$form_patient_id = filter_var($form_patient_input, FILTER_VALIDATE_INT);
+$form_patient_id = $is_token_mode
+    ? (int) $token_assignment['patient_id']
+    : filter_var($form_patient_input, FILTER_VALIDATE_INT);
 $form_patient_id = $form_patient_id === false ? 0 : (int)$form_patient_id;
 $form_date = is_string($_POST['assessment_date'] ?? null) ? $_POST['assessment_date'] : date('Y-m-d');
 $form_notes = is_string($_POST['clinical_notes'] ?? null) ? $_POST['clinical_notes'] : '';
@@ -42,6 +59,7 @@ if (!$ymrs_schema_ready) {
 if (!isset($_SESSION['ymrs_csrf_token'])) {
     $_SESSION['ymrs_csrf_token'] = bin2hex(random_bytes(32));
 }
+$token_success_message = $is_token_mode ? assessment_token_page_success_message($assessment_token, $is_token_completed) : '';
 
 $session_number_preview = '';
 if ($ymrs_schema_ready) {
@@ -67,7 +85,7 @@ if ($ymrs_schema_ready) {
     }
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ymrs']) && $ymrs_schema_ready) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ymrs']) && $ymrs_schema_ready && !$is_token_completed) {
     $token = $_POST['csrf_token'] ?? '';
     if (!is_string($token) || !hash_equals($_SESSION['ymrs_csrf_token'], $token)) {
         $error_msg = 'Your form session expired. Reload and submit again.';
@@ -123,7 +141,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ymrs']) && $ym
                     $error_msg = 'The assessment could not be saved. Please try again.';
                 } else {
                     $score_json = json_encode($scores);
-                    $demographic_json = json_encode($demographics, JSON_UNESCAPED_UNICODE);
+                    $demographic_json = $is_token_mode ? null : json_encode($demographics, JSON_UNESCAPED_UNICODE);
                     $clinician_id = (int)($_SESSION['user_id'] ?? 0);
                     $stmt->bind_param('iiisisss', $form_patient_id, $session_number, $clinician_id, $form_date, $total, $score_json, $form_notes, $demographic_json);
                     if ($stmt->execute()) {
@@ -131,6 +149,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ymrs']) && $ym
                         $_SESSION['ymrs_saved_score'] = $total;
                         $_SESSION['ymrs_csrf_token'] = bin2hex(random_bytes(32));
                         $stmt->close();
+
+                        if ($is_token_mode) {
+                            assessment_token_assignment_completed($conn, (int) $token_assignment['assignment_id']);
+                            assessment_token_redirect_success($assessment_token, 'YMRS assessment submitted successfully.');
+                        }
 
                         $success_msg = 'YMRS assessment saved!';
                         $redirect_url = 'ymrs-assessment-score.php?id=' . $saved_record_id;
@@ -157,8 +180,27 @@ function ymrs_escape($v)
 }
 
 $total_items_count = count($ymrs_items);
-require 'layout/base.php';
-echo '<link rel="stylesheet" href="assets/css/ymrs-assessments.css">';
+if ($is_token_mode) {
+    ?>
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title><?php echo ymrs_escape($page_title); ?></title>
+        <link rel="stylesheet" href="assets/css/bootstrap.min.css">
+        <link rel="stylesheet" href="assets/vendors/bootstrap-icons/bootstrap-icons.css">
+        <link rel="stylesheet" href="assets/css/common-toast.css">
+        <link rel="stylesheet" href="assets/css/ymrs-assessments.css">
+        <script src="assets/js/assessment-token-once.js" defer></script>
+        <script src="assets/js/common-toast.js" defer></script>
+    </head>
+    <body class="bg-light">
+    <?php
+} else {
+    require 'layout/base.php';
+    echo '<link rel="stylesheet" href="assets/css/ymrs-assessments.css">';
+}
 
 // Render Common Toast Notification
 if ($success_msg !== '') {
@@ -169,8 +211,17 @@ if ($error_msg !== '') {
 }
 ?>
 
-<div class="ymrs-page">
+<main class="ymrs-page">
+    <?php if ($token_success_message !== ''): ?>
+        <section class="ymrs-section">
+            <div class="ymrs-section-body text-center py-5">
+                <h1 class="h3 text-success">Assessment Submitted Successfully!</h1>
+                <p class="mb-0"><?php echo ymrs_escape($token_success_message); ?></p>
+            </div>
+        </section>
+    <?php else: ?>
     <!-- Header Banner -->
+    <?php if (!$is_token_mode): ?>
     <header class="ymrs-header">
         <div class="ymrs-header-info">
             <div class="ymrs-eyebrow">Clinical Rating Scale</div>
@@ -192,8 +243,9 @@ if ($error_msg !== '') {
             </div>
         </div>
     </header>
+    <?php endif; ?>
 
-    <form method="post" action="ymrs-assessments.php" id="ymrsForm" novalidate>
+    <form method="post" action="ymrs-assessments.php<?php echo $is_token_mode ? '?token=' . rawurlencode($assessment_token) : ''; ?>" id="ymrsForm" novalidate>
         <input type="hidden" name="csrf_token" value="<?php echo ymrs_escape($_SESSION['ymrs_csrf_token']); ?>">
 
         <!-- Patient & Demographics Card -->
@@ -206,6 +258,19 @@ if ($error_msg !== '') {
                 <div class="row g-3 mb-3">
                     <div class="col-12 col-sm-6 col-lg-4">
                         <label class="form-label" for="ymrs_patient_id">Patient *</label>
+                        <?php if ($is_token_mode): ?>
+                            <?php
+                            $token_patient_name = 'Patient';
+                            foreach ($patients as $patient) {
+                                if ((int) $patient['id'] === $form_patient_id) {
+                                    $token_patient_name = trim(($patient['first_name'] ?? '') . ' ' . ($patient['last_name'] ?? '')) ?: ($patient['email'] ?? 'Patient');
+                                    break;
+                                }
+                            }
+                            ?>
+                            <input type="hidden" name="patient_id" value="<?php echo $form_patient_id; ?>">
+                            <div class="form-control bg-light"><?php echo ymrs_escape($token_patient_name); ?></div>
+                        <?php else: ?>
                         <select name="patient_id" id="ymrs_patient_id" class="form-select" data-placeholder="-- Search & Select Patient --" required>
                             <option value="">-- Select Patient --</option>
                             <?php foreach ($patients as $p):
@@ -216,12 +281,14 @@ if ($error_msg !== '') {
                                 </option>
                             <?php endforeach; ?>
                         </select>
+                        <?php endif; ?>
                     </div>
                     <div class="col-12 col-sm-6 col-lg-4">
                         <label class="form-label" for="ymrs_assessment_date">Assessment Date *</label>
                         <input type="date" name="assessment_date" id="ymrs_assessment_date" class="form-control" value="<?php echo ymrs_escape($form_date); ?>" required>
                     </div>
 
+                    <?php if (!$is_token_mode): ?>
                     <div class="col-12 col-sm-6 col-lg-4">
                         <label class="form-label" for="ymrs_clinician">Clinician</label>
                         <input type="text" id="ymrs_clinician" class="form-control bg-light" value="<?php echo ymrs_escape($clinician_name); ?>" readonly>
@@ -247,9 +314,11 @@ if ($error_msg !== '') {
                             </span>
                         </div>
                     </div>
+                    <?php endif; ?>
                 </div>
 
                 <!-- Demographic Details Box -->
+                <?php if (!$is_token_mode): ?>
                 <div id="ymrsDemographicsWrap">
                     <?php
                     $demographics['date'] = $demographics['date'] ?: $form_date;
@@ -257,6 +326,7 @@ if ($error_msg !== '') {
                     echo assessment_demographics_html('demographics', $demographics, ['hide_fields' => ['date', 'client_name']]);
                     ?>
                 </div>
+                <?php endif; ?>
             </div>
         </section>
 
@@ -343,8 +413,10 @@ if ($error_msg !== '') {
             </button>
         </div>
     </form>
-</div>
+        <?php endif; ?>
+</main>
 
+<?php if ($token_success_message === ''): ?>
 <script>
 window.ymrsConfig = {
     fields: <?php echo json_encode(array_keys($ymrs_items)); ?>,
@@ -352,4 +424,10 @@ window.ymrsConfig = {
 };
 </script>
 <script src="assets/js/ymrs-assessments.js"></script>
+<?php endif; ?>
+<?php if ($is_token_mode): ?>
+</body>
+</html>
+<?php else: ?>
 <?php require 'layout/footer.php'; ?>
+<?php endif; ?>

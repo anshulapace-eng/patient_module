@@ -518,18 +518,18 @@
                             <span class="nav-text">Create Assessment</span>
                         </a>
                     </li>
-                    <li class="nav-item">
+                    <!-- <li class="nav-item">
                         <a class="nav-link <?= $current_page === 'add-assessment-questions.php' ? 'active' : ''; ?>" href="add-assessment-questions.php">
                             <span class="nav-icon"><i class="bi bi-plus-square" aria-hidden="true"></i></span>
                             <span class="nav-text">Add Questions</span>
                         </a>
-                    </li>
-                    <li class="nav-item">
+                    </li> -->
+                    <!-- <li class="nav-item">
                         <a class="nav-link <?= $current_page === 'view-assessment-questions.php' ? 'active' : ''; ?>" href="view-assessment-questions.php">
                             <span class="nav-icon"><i class="bi bi-list-check" aria-hidden="true"></i></span>
                             <span class="nav-text">Manage Questions</span>
                         </a>
-                    </li>
+                    </li> -->
                 </ul>
             </div>
         <?php endif; ?>

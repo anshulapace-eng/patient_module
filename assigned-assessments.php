@@ -327,7 +327,7 @@ if ($flash_error !== '')   render_app_toast('error', $flash_error, '', 4000);
                         </tr>
                     </thead>
                     <tbody>
-                        <?php $sr = 1; 
+                        <?php $sr = 1;
                         foreach ($records as $r):
                             $full_name = trim(($r['first_name'] ?? '') . ' ' . (($r['last_name'] ?? '') === '.' ? '' : ($r['last_name'] ?? '')));
                             $is_done   = strtolower((string) $r['status']) === 'completed';
@@ -369,18 +369,26 @@ if ($flash_error !== '')   render_app_toast('error', $flash_error, '', 4000);
                                 </td>
 
                                 <td>
-                                    <div class="d-flex align-items-center gap-1 flex-nowrap">
-                                        <input type="text" class="form-control form-control-sm link-preview-input" value="<?php echo htmlspecialchars($share_url); ?>" readonly onclick="this.select()">
-                                        <button type="button" class="btn btn-outline-secondary act-btn btn-copy-link" data-link="<?php echo htmlspecialchars($share_url); ?>" title="Copy Link">
-                                            <i class="bi bi-clipboard"></i>
-                                        </button>
-                                        <a href="<?php echo htmlspecialchars($share_url); ?>" target="_blank" class="btn btn-outline-primary act-btn" title="Open Link">
-                                            <i class="bi bi-box-arrow-up-right"></i>
-                                        </a>
-                                        <a href="<?php echo htmlspecialchars($wa_url); ?>" target="_blank" class="btn btn-outline-success act-btn" title="Share on WhatsApp">
-                                            <i class="bi bi-whatsapp"></i>
-                                        </a>
-                                    </div>
+                                    <?php if ($is_done): ?>
+                                        <div class="d-inline-flex align-items-center gap-2 px-2 py-1 rounded-2 bg-light border text-secondary small">
+                                            <i class="bi bi-lock-fill text-success"></i>
+                                            <span class="fw-semibold">Link Closed</span>
+                                            <span class="text-muted">(Submitted)</span>
+                                        </div>
+                                    <?php else: ?>
+                                        <div class="d-flex align-items-center gap-1 flex-nowrap">
+                                            <input type="text" class="form-control form-control-sm link-preview-input" value="<?php echo htmlspecialchars($share_url); ?>" readonly onclick="this.select()">
+                                            <button type="button" class="btn btn-outline-secondary act-btn btn-copy-link" data-link="<?php echo htmlspecialchars($share_url); ?>" title="Copy Link">
+                                                <i class="bi bi-clipboard"></i>
+                                            </button>
+                                            <a href="<?php echo htmlspecialchars($share_url); ?>" target="_blank" class="btn btn-outline-primary act-btn" title="Open Link">
+                                                <i class="bi bi-box-arrow-up-right"></i>
+                                            </a>
+                                            <a href="<?php echo htmlspecialchars($wa_url); ?>" target="_blank" class="btn btn-outline-success act-btn" title="Share on WhatsApp">
+                                                <i class="bi bi-whatsapp"></i>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
                                 </td>
 
                                 <td class="text-center">

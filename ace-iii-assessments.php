@@ -7,11 +7,26 @@ ob_start();
 require 'config.php';
 require 'ace-iii-assessment-schema.php';
 require 'assessment-demographics.php';
+require_once 'assessment-token.php';
 require_once 'includes/toast-helper.php';
+
+$assessment_token = is_string($_GET['token'] ?? null) ? trim($_GET['token']) : '';
+$token_assignment = null;
+$is_token_mode = $assessment_token !== '';
+$is_token_completed = false;
+if ($is_token_mode) {
+    $token_assignment = assessment_token_resolve($conn, $assessment_token, basename(__FILE__));
+    $is_token_completed = ($token_assignment['status'] ?? '') === 'completed';
+    if (!in_array($token_assignment['status'] ?? '', ['valid', 'completed'], true)) {
+        http_response_code(($token_assignment['status'] ?? '') === 'error' ? 500 : 403);
+        exit('This assessment link is invalid or unavailable.');
+    }
+    assessment_token_prevent_caching();
+}
 
 $current_role = (int) ($_SESSION['role'] ?? 0);
 $is_admin = $current_role === 1;
-$is_patient = $current_role === 2;
+$is_patient = $current_role === 2 || $is_token_mode;
 $show_score_inputs = $is_admin;
 $edit_record_id = isset($_GET['edit_id']) ? (int) $_GET['edit_id'] : 0;
 $existing_record = null;
@@ -19,7 +34,7 @@ $error_msg = '';
 $success_msg = '';
 $redirect_url = '';
 
-if (!isset($_SESSION['user_login']) || !in_array($current_role, [1, 2], true)) {
+if (!$is_token_mode && (!isset($_SESSION['user_login']) || !in_array($current_role, [1, 2], true))) {
     if (
         $_SERVER['REQUEST_METHOD'] === 'POST' &&
         (isset($_POST['autosave_ace_iii']) || strtolower($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'xmlhttprequest')
@@ -39,6 +54,7 @@ if (!isset($_SESSION['user_login']) || !in_array($current_role, [1, 2], true)) {
 if (!isset($_SESSION['ace_iii_csrf_token'])) {
     $_SESSION['ace_iii_csrf_token'] = bin2hex(random_bytes(32));
 }
+$token_success_message = $is_token_mode ? assessment_token_page_success_message($assessment_token, $is_token_completed) : '';
 
 if ($edit_record_id > 0) {
     $existing_stmt = $conn->prepare(
@@ -137,10 +153,14 @@ $score_fields = [
 
 $patients = [];
 $submitted_scores = (isset($_POST['scores']) && is_array($_POST['scores'])) ? $_POST['scores'] : [];
-$raw_patient_id = isset($_POST['patient_id']) ? $_POST['patient_id'] : '';
+$raw_patient_id = $is_token_mode
+    ? $token_assignment['patient_id']
+    : (isset($_POST['patient_id']) ? $_POST['patient_id'] : '');
 $patient_id = filter_var($raw_patient_id, FILTER_VALIDATE_INT);
 $patient_id = ($patient_id === false) ? 0 : (int) $patient_id;
-if ($is_patient) {
+if ($is_token_mode) {
+    $patient_id = (int) $token_assignment['patient_id'];
+} elseif ($is_patient) {
     $patient_id = (int) ($_SESSION['user_id'] ?? 0);
 }
 $session_number_preview = $existing_record && (int) ($existing_record['patient_id'] ?? 0) === $patient_id
@@ -166,6 +186,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['autosave_ace_iii'])) 
         ob_end_clean();
     }
     header('Content-Type: application/json; charset=utf-8');
+
+    if ($is_token_completed) {
+        http_response_code(409);
+        echo json_encode(['ok' => false, 'message' => 'This assessment has already been submitted.']);
+        exit;
+    }
 
     if (!$ace_iii_schema_ready) {
         http_response_code(503);
@@ -254,19 +280,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['autosave_ace_iii'])) 
         }
     }
 
-    $draft_demographics = assessment_demographics_normalize($_POST['demographics'] ?? []);
-    $draft_demographics['date'] = $draft_demographics['date'] ?: $safe_date;
+    $draft_demographics = $is_token_mode
+        ? []
+        : assessment_demographics_normalize($_POST['demographics'] ?? []);
+    if (!$is_token_mode) {
+        $draft_demographics['date'] = $draft_demographics['date'] ?: $safe_date;
+    }
     $draft_details = [];
     foreach ($details as $k => $v) {
         if (is_string($v)) {
             $draft_details[$k] = mb_substr($v, 0, 5000);
         }
     }
-    $draft_details['_demographics'] = $draft_demographics;
+    if (!$is_token_mode) {
+        $draft_details['_demographics'] = $draft_demographics;
+    }
 
     $draft_details_json = json_encode($draft_details, JSON_UNESCAPED_UNICODE);
     $draft_response_json = json_encode(['answers' => $draft_answers, 'scores' => $draft_scores], JSON_UNESCAPED_UNICODE);
-    $draft_demographic_json = json_encode($draft_demographics, JSON_UNESCAPED_UNICODE);
+    $draft_demographic_json = $is_token_mode ? null : json_encode($draft_demographics, JSON_UNESCAPED_UNICODE);
 
     if ($draft_details_json === false || $draft_response_json === false || $draft_demographic_json === false) {
         http_response_code(422);
@@ -289,7 +321,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['autosave_ace_iii'])) 
             $check_res = $check_draft->get_result();
             if ($check_res && $check_res->num_rows === 1) {
                 $existing_row = $check_res->fetch_assoc();
-                if ($is_patient && (int) $existing_row['patient_id'] !== (int) ($_SESSION['user_id'] ?? 0)) {
+                if ($is_patient && (int) $existing_row['patient_id'] !== $patient_id) {
                     $check_draft->close();
                     http_response_code(403);
                     echo json_encode(['ok' => false, 'message' => 'Unauthorized draft access.']);
@@ -418,7 +450,9 @@ if (!$ace_iii_schema_ready) {
              WHERE id = ? AND role_id = 2 AND patient_id = ' . PATIENT_SCOPE_ID . ' LIMIT 1'
         );
         if ($patient_stmt) {
-            $current_patient_id = (int) ($_SESSION['user_id'] ?? 0);
+            $current_patient_id = $is_token_mode
+                ? (int) $token_assignment['patient_id']
+                : (int) ($_SESSION['user_id'] ?? 0);
             $patient_stmt->bind_param('i', $current_patient_id);
             $patient_stmt->execute();
             $patient_result = $patient_stmt->get_result();
@@ -456,7 +490,7 @@ if ($ace_filled_by === '') {
 /* =========================================================
    FINAL FORM SUBMIT HANDLER
    ========================================================= */
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && $ace_iii_schema_ready) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && $ace_iii_schema_ready && !$is_token_completed) {
     $posted_token = isset($_POST['csrf_token']) ? $_POST['csrf_token'] : '';
     if (!is_string($posted_token) || !hash_equals($_SESSION['ace_iii_csrf_token'], $posted_token)) {
         $error_msg = 'Your form session expired. Reload the page and submit the assessment again.';
@@ -543,10 +577,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && 
             $scores = [];
         }
 
-        $demographics = assessment_demographics_normalize($_POST['demographics'] ?? []);
-        $demographics['date'] = $demographics['date'] ?: $form_date;
-        $details['_demographics'] = $demographics;
-        $demographic_json = json_encode($demographics, JSON_UNESCAPED_UNICODE);
+        $demographics = $is_token_mode
+            ? []
+            : assessment_demographics_normalize($_POST['demographics'] ?? []);
+        if (!$is_token_mode) {
+            $demographics['date'] = $demographics['date'] ?: $form_date;
+            $details['_demographics'] = $demographics;
+        }
+        $demographic_json = $is_token_mode ? null : json_encode($demographics, JSON_UNESCAPED_UNICODE);
         $total_score = array_sum($section_totals);
         $patient_details_json = json_encode($details, JSON_UNESCAPED_UNICODE);
         $response_data_json = json_encode(
@@ -557,7 +595,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && 
         if ($patient_details_json === false || $response_data_json === false || $demographic_json === false) {
             $error_msg = 'The assessment responses could not be prepared for saving.';
         } else {
-            $current_user_id = (int) ($_SESSION['user_id'] ?? 0);
+            $current_user_id = $is_token_mode ? $patient_id : (int) ($_SESSION['user_id'] ?? 0);
             $status_value = $show_score_inputs ? 'Success' : 'Pending';
             $clinician_id = $show_score_inputs ? $current_user_id : 0;
 
@@ -573,7 +611,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && 
                     $verify_res = $verify_stmt->get_result();
                     if ($verify_res && $verify_res->num_rows === 1) {
                         $row = $verify_res->fetch_assoc();
-                        if ($is_patient && (int) $row['patient_id'] !== $current_user_id) {
+                        if ($is_patient && (int) $row['patient_id'] !== $patient_id) {
                             $target_record_id = 0;
                         }
                     } else {
@@ -637,6 +675,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && 
                             $success_msg = ($edit_record_id > 0)
                                 ? 'ACE-III assessment updated!'
                                 : 'ACE-III assessment saved!';
+                            if ($is_token_mode) {
+                                assessment_token_assignment_completed($conn, (int) $token_assignment['assignment_id']);
+                                assessment_token_redirect_success($assessment_token, 'ACE-III assessment submitted successfully.');
+                            }
                             $redirect_url = 'ace-iii-assessment-score.php?id=' . (int) $target_record_id;
                         } else {
                             error_log('ACE-III update failed: ' . $update->error);
@@ -685,6 +727,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && 
                             $insert->close();
                             $_SESSION['ace_iii_csrf_token'] = bin2hex(random_bytes(32));
                             $success_msg = 'ACE-III assessment saved!';
+                            if ($is_token_mode) {
+                                assessment_token_assignment_completed($conn, (int) $token_assignment['assignment_id']);
+                                assessment_token_redirect_success($assessment_token, 'ACE-III assessment submitted successfully.');
+                            }
                             $redirect_url = 'ace-iii-assessment-score.php?id=' . $saved_record_id;
                         } else {
                             error_log('ACE-III insert failed: ' . $insert->error);
@@ -946,8 +992,27 @@ function ace_iii_get_fragmented_letter_svg($index)
     return ace_iii_render_diagram('letter_' . (int) $index, $fallback, 'Fragmented Letter ' . (int) $index, 'ace-real-img');
 }
 
-require 'layout/base.php';
-echo '<link rel="stylesheet" href="assets/css/ace-iii-assessments.css">';
+if ($is_token_mode) {
+    ?>
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title><?php echo ace_iii_escape($page_title); ?></title>
+        <link rel="stylesheet" href="assets/css/bootstrap.min.css">
+        <link rel="stylesheet" href="assets/vendors/bootstrap-icons/bootstrap-icons.css">
+        <link rel="stylesheet" href="assets/css/common-toast.css">
+        <link rel="stylesheet" href="assets/css/ace-iii-assessments.css">
+        <script src="assets/js/assessment-token-once.js" defer></script>
+        <script src="assets/js/common-toast.js" defer></script>
+    </head>
+    <body class="bg-light">
+    <?php
+} else {
+    require 'layout/base.php';
+    echo '<link rel="stylesheet" href="assets/css/ace-iii-assessments.css">';
+}
 
 // Render Common Toast Notification
 if ($success_msg !== '') {
@@ -959,6 +1024,13 @@ if ($error_msg !== '') {
 ?>
 
 <div class="ace-page<?php echo !$show_score_inputs ? ' ace-role-patient' : ''; ?>">
+    <?php if ($token_success_message !== ''): ?>
+        <section class="ace-paper-box text-center p-5">
+            <h1 class="h3 text-success">Assessment Submitted Successfully!</h1>
+            <p class="mb-0"><?php echo ace_iii_escape($token_success_message); ?></p>
+        </section>
+    <?php else: ?>
+    <?php if (!$is_token_mode): ?>
     <header class="ace-sheet-banner">
         <div>
             <h1>ADDENBROOKE'S COGNITIVE EXAMINATION - ACE-III</h1>
@@ -968,6 +1040,7 @@ if ($error_msg !== '') {
             <a href="ace-iii-assessment-records.php">View Saved Records</a>
         </nav>
     </header>
+    <?php endif; ?>
 
     <?php if (!$show_score_inputs): ?>
         <div class="ace-info-banner" role="status">Response mode enabled: enter the patient response; scoring will be entered by the examiner.</div>
@@ -1014,10 +1087,12 @@ if ($error_msg !== '') {
                         <input class="form-control" type="date" id="assessment_date" name="assessment_date" value="<?php echo ace_iii_escape($form_date); ?>" required>
                     </div>
 
+                    <?php if (!$is_token_mode): ?>
                     <div class="col-12 col-sm-6 col-lg-4">
                         <label class="form-label" for="demographics_filled_by">Filled By</label>
                         <input class="form-control bg-light" id="demographics_filled_by" name="demographics[filled_by]" value="<?php echo ace_iii_escape($ace_demographics['filled_by']); ?>" readonly>
                     </div>
+                    <?php endif; ?>
 
                     <div class="col-12 col-sm-6 col-lg-4">
                         <?php echo assessment_session_field(
@@ -1032,8 +1107,10 @@ if ($error_msg !== '') {
                     <?php echo assessment_session_bind_patient_select('patient_id', 'ace_iii_session_number', $session_numbers_by_patient); ?>
                 <?php endif; ?>
 
-                <input type="hidden" name="demographics[date]" id="demographics_date_hidden" value="<?php echo ace_iii_escape($form_date); ?>">
-                <?php echo assessment_demographics_html('demographics', $ace_demographics, ['hide_fields' => ['date', 'client_name', 'filled_by']]); ?>
+                <?php if (!$is_token_mode): ?>
+                    <input type="hidden" name="demographics[date]" id="demographics_date_hidden" value="<?php echo ace_iii_escape($form_date); ?>">
+                    <?php echo assessment_demographics_html('demographics', $ace_demographics, ['hide_fields' => ['date', 'client_name', 'filled_by']]); ?>
+                <?php endif; ?>
             </div>
         </section>
 
@@ -1799,6 +1876,7 @@ if ($error_msg !== '') {
             </div>
         </div>
     </form>
+    <?php endif; ?>
 </div>
 
 <script>
@@ -1806,5 +1884,13 @@ window.aceIiiConfig = {
     isPatient: <?php echo $is_patient ? 'true' : 'false'; ?>
 };
 </script>
+<?php if ($is_token_mode): ?>
+<?php if ($token_success_message === ''): ?>
+<script src="assets/js/ace-iii-assessments.js"></script>
+<?php endif; ?>
+</body>
+</html>
+<?php else: ?>
 <script src="assets/js/ace-iii-assessments.js"></script>
 <?php require 'layout/footer.php'; ?>
+<?php endif; ?>
