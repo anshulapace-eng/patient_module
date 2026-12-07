@@ -13,10 +13,24 @@ $error_msg       = '';
 $generated_links = [];
 
 // Ensure `access_token` column exists in `assigned_assessments`
+// Ensure `access_token` and `form_url` columns exist
+$has_form_url = false;
 if (isset($conn)) {
     $col_chk = $conn->query("SHOW COLUMNS FROM assigned_assessments LIKE 'access_token'");
     if ($col_chk && $col_chk->num_rows === 0) {
         $conn->query("ALTER TABLE assigned_assessments ADD COLUMN access_token VARCHAR(64) NULL UNIQUE AFTER status");
+    }
+
+    $form_url_chk = $conn->query("SHOW COLUMNS FROM assessments LIKE 'form_url'");
+    if ($form_url_chk && $form_url_chk->num_rows > 0) {
+        $has_form_url = true;
+    } else {
+        try {
+            $conn->query("ALTER TABLE assessments ADD COLUMN form_url VARCHAR(255) NULL DEFAULT NULL AFTER title");
+            $has_form_url = true;
+        } catch (Throwable $e) {
+            $has_form_url = false;
+        }
     }
 }
 
@@ -33,7 +47,8 @@ function build_assessment_link(string $form_url, string $token): string {
 $assessments = [];
 $assessments_map = [];
 if (isset($conn)) {
-    $res = $conn->query("SELECT id, title, form_url FROM assessments ORDER BY id ASC");
+    $select_cols = $has_form_url ? "id, title, form_url" : "id, title, '' AS form_url";
+    $res = $conn->query("SELECT {$select_cols} FROM assessments ORDER BY id ASC");
     if ($res) {
         while ($row = $res->fetch_assoc()) {
             $assessments[] = $row;
