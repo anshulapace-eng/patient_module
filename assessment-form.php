@@ -6,10 +6,27 @@ ini_set('display_errors', 1);
 
 include 'config.php';
 require_once 'assessment-session.php';
+require_once 'assessment-token.php';
 // 1. URL se public parameters pakdein
 $assessment_id = isset($_GET['assessment_id']) ? intval($_GET['assessment_id']) : 0;
 $patient_id_get = isset($_GET['patient_id']) ? intval($_GET['patient_id']) : 0;
 $assignment_id_get = isset($_GET['assignment_id']) ? intval($_GET['assignment_id']) : 0;
+$access_token = isset($_GET['token']) && is_string($_GET['token']) ? trim($_GET['token']) : '';
+$is_token_mode = $access_token !== '';
+$is_token_completed = false;
+$token_assignment = null;
+if ($is_token_mode) {
+    $token_assignment = assessment_token_resolve($conn, $access_token, basename(__FILE__));
+    $is_token_completed = ($token_assignment['status'] ?? '') === 'completed';
+    if (!in_array($token_assignment['status'] ?? '', ['valid', 'completed'], true)) {
+        http_response_code(($token_assignment['status'] ?? '') === 'error' ? 500 : 403);
+        exit('This assessment link is invalid or unavailable.');
+    }
+    assessment_token_prevent_caching();
+    $assessment_id = (int) $token_assignment['assessment_id'];
+    $patient_id_get = (int) $token_assignment['patient_id'];
+    $assignment_id_get = (int) $token_assignment['assignment_id'];
+}
 
 /*
  * LMS launch parameters.
@@ -22,7 +39,7 @@ $lesson_id_get = isset($_GET['lesson_id']) ? intval($_GET['lesson_id']) : 0;
 
 $lms_mode = ($lms_assignment_id_get > 0);
 
-$submitted = false;
+$submitted = $is_token_completed;
 $total_score = 0;
 $user_name = '';
 $user_mobile = '';
@@ -150,7 +167,7 @@ if ($patient_id_get > 0 && isset($conn)) {
 }
 
 // Fallback agar POST request aati hai
-if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+if ($_SERVER['REQUEST_METHOD'] == 'POST' && !$is_token_completed) {
     $user_name = $_POST['user_name'] ?? $user_name;
     $user_mobile = $_POST['user_mobile'] ?? $user_mobile;
     $user_email = $_POST['user_email'] ?? $user_email;
@@ -219,7 +236,7 @@ if (isset($conn)) {
 $total_questions = count($questions_data);
 
 // ================= SUBMIT HANDLING CODE =================
-if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+if ($_SERVER['REQUEST_METHOD'] == 'POST' && !$is_token_completed) {
     $submitted = true;
     
     /*
@@ -233,6 +250,11 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         $course_id = $course_id_get;
         $lesson_id = $lesson_id_get;
 
+    } elseif ($is_token_mode) {
+        $patient_id = $patient_id_get;
+        $assignment_id = $assignment_id_get;
+        $course_id = $course_id_get;
+        $lesson_id = $lesson_id_get;
     } else {
 
         $patient_id = !empty($_POST['patient_id']) ? intval($_POST['patient_id']) : null;
@@ -338,7 +360,11 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
          *   also create/update an assigned_assessments row so the
          *   assessment appears in Module 1 -> Assigned Assessments.
          */
-        if ($response_saved && $patient_id > 0 && $assessment_id > 0) {
+        if ($response_saved && $is_token_mode) {
+            assessment_token_assignment_completed($conn, $assignment_id_get);
+        }
+
+        if ($response_saved && !$is_token_mode && $patient_id > 0 && $assessment_id > 0) {
 
             $assignment_record_id = 0;
 
@@ -708,10 +734,12 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             <div class="alert alert-danger" role="alert"><?php echo htmlspecialchars($error_msg, ENT_QUOTES, 'UTF-8'); ?></div>
         <?php endif; ?>
         
+        <?php if (!$is_token_mode): ?>
         <div class="bai-header delay-1 animate-enter">
             <h2 class="animated-title"><?php echo htmlspecialchars($assessment_title); ?></h2>
             <p><?php echo htmlspecialchars($assessment_desc); ?></p>
         </div>
+        <?php endif; ?>
 
         <form method="POST" class="delay-2 animate-enter">
             <input type="hidden" name="patient_id" value="<?php echo htmlspecialchars($patient_id_get); ?>">
@@ -818,7 +846,11 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             </div>
             <h2 style="font-weight: 800; color: var(--bai-text); margin-bottom: 15px;">Assessment Submitted Successfully!</h2>
             <p style="color: var(--bai-muted); font-size: 15px; margin-bottom: 30px; max-width: 500px; margin-left: auto; margin-right: auto; line-height: 1.6;">
+                <?php if ($is_token_mode): ?>
+                    This assessment has already been submitted successfully. You may close this page.
+                <?php else: ?>
                 Thank you, <?php echo htmlspecialchars(!empty($user_name) ? $user_name : 'Patient'); ?>. Your responses have been securely recorded and the status has been successfully updated.
+                <?php endif; ?>
             </p>
             <?php
             if ($lms_mode) {
@@ -836,12 +868,14 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             }
             ?>
 
-            <a
-                href="<?php echo htmlspecialchars($lms_back_url, ENT_QUOTES, 'UTF-8'); ?>"
-                class="bai-btn"
-                style="width: auto; padding: 12px 30px; display: inline-block; text-decoration: none;">
-                <?php echo htmlspecialchars($lms_back_text); ?>
-            </a>
+            <?php if (!$is_token_mode): ?>
+                <a
+                    href="<?php echo htmlspecialchars($lms_back_url, ENT_QUOTES, 'UTF-8'); ?>"
+                    class="bai-btn"
+                    style="width: auto; padding: 12px 30px; display: inline-block; text-decoration: none;">
+                    <?php echo htmlspecialchars($lms_back_text); ?>
+                </a>
+            <?php endif; ?>
         </div>
 
     <?php endif; ?>
@@ -871,3 +905,6 @@ document.addEventListener("DOMContentLoaded", function() {
     }
 });
 </script>
+<?php if ($is_token_mode): ?>
+<script src="assets/js/assessment-token-once.js"></script>
+<?php endif; ?>

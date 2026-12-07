@@ -7,20 +7,37 @@ ob_start();
 require 'config.php';
 require 'assessment-demographics.php';
 require 'assessment-session.php';
+require_once 'assessment-token.php';
 require_once 'includes/toast-helper.php';
 
+$assessment_token = is_string($_GET['token'] ?? null) ? trim($_GET['token']) : '';
+$token_assignment = null;
+$is_token_mode = $assessment_token !== '';
+$is_token_completed = false;
+if ($is_token_mode) {
+    $token_assignment = assessment_token_resolve($conn, $assessment_token, basename(__FILE__));
+    $is_token_completed = ($token_assignment['status'] ?? '') === 'completed';
+    if (!in_array($token_assignment['status'] ?? '', ['valid', 'completed'], true)) {
+        http_response_code(($token_assignment['status'] ?? '') === 'error' ? 500 : 403);
+        exit('This assessment link is invalid or unavailable.');
+    }
+    assessment_token_prevent_caching();
+}
+
 // URL patient_id & LMS lock detection
-$url_patient_raw = $_GET['patient_id'] ?? ($_POST['url_patient_id'] ?? 0);
+$url_patient_raw = $is_token_mode
+    ? $token_assignment['patient_id']
+    : ($_GET['patient_id'] ?? ($_POST['url_patient_id'] ?? 0));
 $url_patient_id = filter_var($url_patient_raw, FILTER_VALIDATE_INT);
 $url_patient_id = ($url_patient_id === false || $url_patient_id < 1) ? 0 : (int) $url_patient_id;
-$is_patient_locked = $url_patient_id > 0;
+$is_patient_locked = $url_patient_id > 0 || $is_token_mode;
 
 $session_role = (int) ($_SESSION['role'] ?? 0);
-$is_patient_view = ($session_role === 2);
-$is_authorized = isset($_SESSION['user_login']) && (
+$is_patient_view = ($session_role === 2 || $is_token_mode);
+$is_authorized = $is_token_mode || (isset($_SESSION['user_login']) && (
     $session_role === 1 ||
     ($is_patient_locked && $session_role === 2)
-);
+));
 
 if (!$is_authorized) {
     header('Location: login.php');
@@ -67,6 +84,9 @@ $submitted_scores = is_array($_POST['scores'] ?? null) ? $_POST['scores'] : [];
 
 $assignment_id = filter_var($_POST['assignment_id'] ?? ($_GET['assignment_id'] ?? 0), FILTER_VALIDATE_INT);
 $assignment_id = ($assignment_id === false || $assignment_id < 1) ? 0 : (int) $assignment_id;
+if ($is_token_mode) {
+    $assignment_id = (int) $token_assignment['assignment_id'];
+}
 $lms_course_id = filter_var($_POST['course_id'] ?? ($_GET['course_id'] ?? 0), FILTER_VALIDATE_INT);
 $lms_course_id = ($lms_course_id === false || $lms_course_id < 1) ? 0 : (int) $lms_course_id;
 $lms_lesson_id = filter_var($_POST['lesson_id'] ?? ($_GET['lesson_id'] ?? 0), FILTER_VALIDATE_INT);
@@ -102,6 +122,11 @@ if (!isset($_SESSION['bprs_csrf_token'])) {
 // Check if showing LMS submission confirmation view
 $show_submitted_view = false;
 $submitted_info = null;
+$token_success_message = $is_token_mode ? assessment_token_page_success_message($assessment_token, $is_token_completed) : '';
+if ($token_success_message !== '') {
+    $show_submitted_view = true;
+    $submitted_info = ['message' => $token_success_message];
+}
 if (isset($_GET['submitted']) && $_GET['submitted'] === '1' && !empty($_SESSION['bprs_lms_submitted'])) {
     $show_submitted_view = true;
     $submitted_info = $_SESSION['bprs_lms_submitted'];
@@ -168,7 +193,7 @@ if (($session_number_preview === false || $session_numbers_by_patient === false)
     $error_msg = 'The session number could not be prepared. Please contact the system administrator.';
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_bprs']) && $schema_ready) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_bprs']) && $schema_ready && !$is_token_completed) {
     $posted_token = $_POST['csrf_token'] ?? '';
     if (!is_string($posted_token) || !hash_equals($_SESSION['bprs_csrf_token'], $posted_token)) {
         $error_msg = 'Your form session expired. Reload the page and submit the assessment again.';
@@ -251,7 +276,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_bprs']) && $sc
             $assignment_id_db = $assignment_id > 0 ? $assignment_id : null;
             $lms_course_id_db = $lms_course_id > 0 ? $lms_course_id : null;
             $lms_lesson_id_db = $lms_lesson_id > 0 ? $lms_lesson_id : null;
-            $filled_by_type = ($session_role === 2) ? 'patient' : 'clinician';
+            $filled_by_type = ($is_token_mode || $session_role === 2) ? 'patient' : 'clinician';
             $session_number = assessment_session_next_number($conn, 'bprs_assessments', $patient_id);
 
             if ($session_number === false) {
@@ -288,7 +313,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_bprs']) && $sc
                         $_SESSION['bprs_saved_score'] = $total_score;
                         $_SESSION['bprs_csrf_token'] = bin2hex(random_bytes(32));
 
-                        if ($is_patient_locked) {
+                        if ($is_token_mode) {
+                            assessment_token_assignment_completed($conn, $assignment_id);
+                            assessment_token_redirect_success($assessment_token, 'BPRS assessment submitted successfully.');
+                        } elseif ($is_patient_locked) {
                             if ($lms_lesson_id > 0) {
                                 $prog_stmt = $conn->prepare(
                                     'UPDATE patient_progress
@@ -342,6 +370,9 @@ if ($is_patient_view):
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet">
     <link rel="stylesheet" href="assets/css/common-toast.css">
     <link rel="stylesheet" href="assets/css/bprs-assessments.css">
+    <?php if ($is_token_mode): ?>
+    <script src="assets/js/assessment-token-once.js" defer></script>
+    <?php endif; ?>
     <script src="assets/js/common-toast.js" defer></script>
 </head>
 <body class="bg-light patient-standalone-mode">
@@ -375,7 +406,9 @@ if ($error_msg !== '') {
                         <br><strong>Session #<?php echo (int) $submitted_info['session_number']; ?></strong>
                     <?php endif; ?>
                 </p>
-                <?php if ($back_href !== ''): ?>
+                <?php if ($is_token_mode): ?>
+                    <p class="text-success fw-semibold"><?php echo bprs_escape($token_success_message); ?></p>
+                <?php elseif ($back_href !== ''): ?>
                     <a href="<?php echo bprs_escape($back_href); ?>" class="btn btn-primary bprs-save-button px-4 py-2 fw-bold">
                         <i class="fa-solid fa-arrow-left me-1"></i> Back to Previous Page
                     </a>
@@ -386,6 +419,7 @@ if ($error_msg !== '') {
                 <?php endif; ?>
             </div>
         <?php else: ?>
+        <?php if (!$is_token_mode): ?>
         <div class="bprs-header-card">
             <div>
                 <div class="bprs-eyebrow">
@@ -406,6 +440,7 @@ if ($error_msg !== '') {
                 </div>
             </div>
         </div>
+        <?php endif; ?>
 
         <?php
         $bprs_action_params = array_filter([
@@ -413,6 +448,7 @@ if ($error_msg !== '') {
             'assignment_id' => $assignment_id > 0 ? $assignment_id : null,
             'course_id' => $lms_course_id > 0 ? $lms_course_id : null,
             'lesson_id' => $lms_lesson_id > 0 ? $lms_lesson_id : null,
+            'token' => $is_token_mode ? $assessment_token : null,
         ]);
         $bprs_form_action = 'bprs-assessments.php' . (!empty($bprs_action_params) ? '?' . http_build_query($bprs_action_params) : '');
         ?>
