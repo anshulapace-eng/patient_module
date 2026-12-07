@@ -15,12 +15,44 @@ if (!isset($_SESSION['assigned_csrf'])) {
     $_SESSION['assigned_csrf'] = bin2hex(random_bytes(32));
 }
 
-// 1. Ensure `access_token` column exists & backfill missing tokens
-$col_chk = $conn->query("SHOW COLUMNS FROM assigned_assessments LIKE 'access_token'");
-if ($col_chk && $col_chk->num_rows === 0) {
-    $conn->query("ALTER TABLE assigned_assessments ADD COLUMN access_token VARCHAR(64) NULL UNIQUE AFTER status");
+// 1. Ensure required columns exist safely (works even if live DB schema is older)
+$has_form_url = false;
+$has_code     = false;
+
+try {
+    $col_chk = $conn->query("SHOW COLUMNS FROM assigned_assessments LIKE 'access_token'");
+    if ($col_chk && $col_chk->num_rows === 0) {
+        $conn->query("ALTER TABLE assigned_assessments ADD COLUMN access_token VARCHAR(64) NULL UNIQUE AFTER status");
+    }
+} catch (Throwable $e) {
+    // Ignore if already exists or ALTER not permitted
 }
 
+$form_url_chk = $conn->query("SHOW COLUMNS FROM assessments LIKE 'form_url'");
+if ($form_url_chk && $form_url_chk->num_rows > 0) {
+    $has_form_url = true;
+} else {
+    try {
+        $conn->query("ALTER TABLE assessments ADD COLUMN form_url VARCHAR(255) NULL DEFAULT NULL AFTER title");
+        $has_form_url = true;
+    } catch (Throwable $e) {
+        $has_form_url = false;
+    }
+}
+
+$code_chk = $conn->query("SHOW COLUMNS FROM assessments LIKE 'code'");
+if ($code_chk && $code_chk->num_rows > 0) {
+    $has_code = true;
+} else {
+    try {
+        $conn->query("ALTER TABLE assessments ADD COLUMN code VARCHAR(50) NULL DEFAULT NULL AFTER title");
+        $has_code = true;
+    } catch (Throwable $e) {
+        $has_code = false;
+    }
+}
+
+// Backfill missing tokens
 $missing_res = $conn->query("SELECT id FROM assigned_assessments WHERE access_token IS NULL OR access_token = ''");
 if ($missing_res && $missing_res->num_rows > 0) {
     $upd = $conn->prepare("UPDATE assigned_assessments SET access_token = ? WHERE id = ? LIMIT 1");
@@ -69,9 +101,10 @@ function build_assigned_url(string $form_url, string $token): string {
 $filter_status = trim((string) ($_GET['status'] ?? ''));
 $filter_asmt   = (int) ($_GET['assessment_id'] ?? 0);
 
-// Fetch Assessments for Filter Dropdown
+// Fetch Assessments for Filter Dropdown (safe column selection)
 $asmt_list = [];
-$a_res = $conn->query("SELECT id, title, code FROM assessments ORDER BY title ASC");
+$dropdown_code_col = $has_code ? 'code' : "'' AS code";
+$a_res = $conn->query("SELECT id, title, {$dropdown_code_col} FROM assessments ORDER BY title ASC");
 if ($a_res) {
     while ($a = $a_res->fetch_assoc()) {
         $asmt_list[] = $a;
@@ -94,10 +127,13 @@ if ($filter_asmt > 0) {
     $types   .= 'i';
 }
 
+$sql_code_col     = $has_code ? 'a.code AS assessment_code' : "'' AS assessment_code";
+$sql_form_url_col = $has_form_url ? 'a.form_url' : "'' AS form_url";
+
 $sql = "
     SELECT aa.id, aa.status, aa.assigned_date, aa.access_token,
            u.first_name, u.last_name, u.phone, u.email,
-           a.title AS assessment_title, a.code AS assessment_code, a.form_url
+           a.title AS assessment_title, {$sql_code_col}, {$sql_form_url_col}
     FROM assigned_assessments aa
     INNER JOIN users u ON u.id = aa.patient_id
     INNER JOIN assessments a ON a.id = aa.assessment_id
