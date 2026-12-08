@@ -249,48 +249,48 @@ require 'layout/base.php';
 @media(max-width:700px){.bdi-scale-grid{grid-template-columns:repeat(2,1fr)}.bdi-hero-demo-grid{grid-template-columns:1fr}}
 @media(max-width:600px){.bdi-report{padding:16px 12px 32px}.bdi-hero{padding:22px 18px}.bdi-hero h1{font-size:22px}.bdi-stats-grid{grid-template-columns:1fr}.report-sign-footer{flex-direction:column}.report-sign-block{width:100%}}
 
-/* PRINT RESPONSIVE LAYOUT (Removes browser URL/date & fits cleanly on A4) */
+/* PRINT RESPONSIVE LAYOUT (Page 1 Full A4 Fill + Page 2 Questions & Signature) */
 @page{size:A4 portrait;margin:0}
 @media print{
     html,body{-webkit-print-color-adjust:exact;print-color-adjust:exact;background:#fff!important;margin:0!important;padding:0!important}
     .bdi-report-top,.admin-sidebar,.admin-navbar,.sidebar-backdrop{display:none!important}
     .bdi-report{max-width:100%!important;padding:9mm 10mm!important;margin:0!important}
 
-    /* Page 1 Full-Height Fit (Graph & Severity Design Unchanged) */
-    .bdi-hero{padding:19px 22px!important;border-radius:12px!important;box-shadow:none!important;break-inside:avoid;page-break-inside:avoid}
-    .bdi-eyebrow{margin-bottom:6px!important;font-size:9px!important;padding:2px 9px!important}
-    .bdi-hero h1{font-size:21px!important}
-    .bdi-hero-sub{font-size:11.5px!important}
+    /* Page 1: Full-Height Balanced Fit */
+    .bdi-hero{padding:20px 22px!important;border-radius:12px!important;box-shadow:none!important;break-inside:avoid;page-break-inside:avoid}
+    .bdi-eyebrow{margin-bottom:6px!important;font-size:9.5px!important;padding:3px 10px!important}
+    .bdi-hero h1{font-size:22px!important}
+    .bdi-hero-sub{font-size:12px!important;margin-top:4px!important}
     .bdi-date-pill{padding:6px 14px!important;font-size:12px!important}
     .bdi-hero-demo-wrap{margin-top:14px!important;padding-top:12px!important}
     .bdi-hero-demo-title{margin-bottom:8px!important;font-size:9.5px!important}
-    .bdi-hero-demo-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:7px 14px!important}
-    .bdi-hero-demo-item{padding:6px 12px!important}
+    .bdi-hero-demo-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px 14px!important}
+    .bdi-hero-demo-item{padding:7px 12px!important;border-radius:8px!important}
     .bdi-hero-demo-item span{font-size:8.5px!important}
-    .bdi-hero-demo-item strong{font-size:12px!important}
+    .bdi-hero-demo-item strong{font-size:12px!important;margin-top:2px!important}
 
-    .bdi-section-stack{gap:18px!important;margin-top:18px!important}
-    .bdi-card{box-shadow:none!important;overflow:visible!important;margin-top:0!important;break-inside:auto!important;page-break-inside:auto!important}
+    .bdi-section-stack{gap:16px!important;margin-top:16px!important}
+    .bdi-card{box-shadow:none!important;overflow:visible!important;margin-top:0!important;break-inside:avoid!important;page-break-inside:avoid!important}
     .bdi-card-head{padding:11px 16px!important;break-after:avoid;page-break-after:avoid}
     .bdi-card-head h2{font-size:12px!important}
     .bdi-card-body{padding:20px 18px!important}
 
-    .bdi-overview-inner{grid-template-columns:410px minmax(0,1fr)!important;gap:22px!important}
-    .bdi-chart-wrap{height:330px!important;display:flex!important;justify-content:center!important;align-items:center!important}
+    .bdi-overview-inner{grid-template-columns:410px minmax(0,1fr)!important;gap:22px!important;align-items:center!important}
+    .bdi-chart-wrap{height:285px!important;display:flex!important;justify-content:center!important;align-items:center!important}
     .bdi-chart-wrap canvas{margin:0 auto!important;display:block!important}
     .bdi-stats-grid{gap:14px!important}
-    .bdi-stat-box{padding:16px 16px!important}
+    .bdi-stat-box{padding:18px 16px!important}
     .bdi-stat-box span{font-size:9.5px!important}
-    .bdi-stat-box strong{font-size:19px!important;margin-top:6px!important}
+    .bdi-stat-box strong{font-size:19px!important;margin-top:5px!important}
 
     .bdi-scale-grid{grid-template-columns:repeat(6,minmax(0,1fr))!important;gap:9px!important}
-    .bdi-scale-item{padding:12px 7px!important;break-inside:avoid;page-break-inside:avoid}
+    .bdi-scale-item{padding:14px 7px!important;break-inside:avoid;page-break-inside:avoid}
     .bdi-scale-bar{height:8px!important;margin-bottom:8px!important}
     .bdi-scale-range{font-size:10.5px!important}
     .bdi-scale-title{font-size:10.5px!important;margin-top:4px!important}
 
-    /* Page 2 Fit for 21 Questions + Signature */
-    .bdi-qa-card{break-before:page!important;page-break-before:always!important;margin-top:0!important}
+    /* Page 2: 21 Questions + Signature */
+    .bdi-qa-card{break-before:page!important;page-break-before:always!important;break-inside:auto!important;page-break-inside:auto!important;margin-top:0!important}
     .bdi-qa-table thead th{padding:6px 10px!important;font-size:9.5px!important}
     .bdi-qa-table tbody td{padding:5px 10px!important;font-size:10px!important}
     .bdi-qa-table tbody tr{break-inside:avoid;page-break-inside:avoid}
@@ -583,8 +583,8 @@ document.addEventListener('DOMContentLoaded', function () {
         plugins: [bdiCalloutAndCenter]
     });
 
-    window.addEventListener('beforeprint', function () {
-        bdiChart.resize(410, 330);
+   window.addEventListener('beforeprint', function () {
+        bdiChart.resize(410, 285);
     });
     window.addEventListener('afterprint', function () {
         bdiChart.resize();

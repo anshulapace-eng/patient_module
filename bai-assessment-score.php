@@ -237,48 +237,48 @@ require 'layout/base.php';
 @media(max-width:700px){.bai-scale-grid{grid-template-columns:1fr}.bai-hero-demo-grid{grid-template-columns:1fr}}
 @media(max-width:600px){.bai-report{padding:16px 12px 32px}.bai-hero{padding:20px 18px}.bai-hero h1{font-size:22px}.bai-stats-grid{grid-template-columns:1fr}.report-sign-footer{flex-direction:column}.report-sign-block{width:100%}}
 
-/* PRINT RESPONSIVE LAYOUT (Removes browser URL/date & fits cleanly on A4) */
+/* PRINT RESPONSIVE LAYOUT (Page 1 Full A4 Fill + Page 2 Questions & Signature) */
 @page{size:A4 portrait;margin:0}
 @media print{
     html,body{-webkit-print-color-adjust:exact;print-color-adjust:exact;background:#fff!important;margin:0!important;padding:0!important}
     .bai-report-top,.admin-sidebar,.admin-navbar,.sidebar-backdrop{display:none!important}
-    .bai-report{max-width:100%!important;padding:10mm 10mm!important;margin:0!important}
+    .bai-report{max-width:100%!important;padding:9mm 10mm!important;margin:0!important}
 
-    /* Page 1 Full-Height Fit (Graph & Severity Design Unchanged) */
-    .bai-hero{padding:19px 22px!important;border-radius:12px!important;box-shadow:none!important;break-inside:avoid;page-break-inside:avoid}
-    .bai-eyebrow{margin-bottom:6px!important;font-size:9px!important;padding:2px 9px!important}
-    .bai-hero h1{font-size:21px!important}
-    .bai-hero-sub{font-size:11.5px!important}
+    /* Page 1: Full-Height Balanced Fit */
+    .bai-hero{padding:20px 22px!important;border-radius:12px!important;box-shadow:none!important;break-inside:avoid;page-break-inside:avoid}
+    .bai-eyebrow{margin-bottom:6px!important;font-size:9.5px!important;padding:3px 10px!important}
+    .bai-hero h1{font-size:22px!important}
+    .bai-hero-sub{font-size:12px!important;margin-top:4px!important}
     .bai-date-pill{padding:6px 14px!important;font-size:12px!important}
     .bai-hero-demo-wrap{margin-top:14px!important;padding-top:12px!important}
     .bai-hero-demo-title{margin-bottom:8px!important;font-size:9.5px!important}
-    .bai-hero-demo-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:7px 14px!important}
-    .bai-hero-demo-item{padding:6px 12px!important}
+    .bai-hero-demo-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px 14px!important}
+    .bai-hero-demo-item{padding:7px 12px!important;border-radius:8px!important}
     .bai-hero-demo-item span{font-size:8.5px!important}
-    .bai-hero-demo-item strong{font-size:12px!important}
+    .bai-hero-demo-item strong{font-size:12px!important;margin-top:2px!important}
 
-    .bai-section-stack{gap:18px!important;margin-top:18px!important}
-    .bai-card{box-shadow:none!important;overflow:visible!important;margin-top:0!important;break-inside:auto!important;page-break-inside:auto!important}
+    .bai-section-stack{gap:16px!important;margin-top:16px!important}
+    .bai-card{box-shadow:none!important;overflow:visible!important;margin-top:0!important;break-inside:avoid!important;page-break-inside:avoid!important}
     .bai-card-head{padding:11px 16px!important;break-after:avoid;page-break-after:avoid}
     .bai-card-head h2{font-size:12px!important}
     .bai-card-body{padding:20px 18px!important}
 
-    .bai-overview-inner{grid-template-columns:410px minmax(0,1fr)!important;gap:22px!important}
-    .bai-chart-wrap{height:330px!important;display:flex!important;justify-content:center!important;align-items:center!important}
+    .bai-overview-inner{grid-template-columns:410px minmax(0,1fr)!important;gap:22px!important;align-items:center!important}
+    .bai-chart-wrap{height:285px!important;display:flex!important;justify-content:center!important;align-items:center!important}
     .bai-chart-wrap canvas{margin:0 auto!important;display:block!important}
     .bai-stats-grid{gap:14px!important}
-    .bai-stat-box{padding:16px 16px!important}
+    .bai-stat-box{padding:18px 16px!important}
     .bai-stat-box span{font-size:9.5px!important}
-    .bai-stat-box strong{font-size:19px!important;margin-top:6px!important}
+    .bai-stat-box strong{font-size:19px!important;margin-top:5px!important}
 
-    .bai-scale-grid{grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:10px!important}
-    .bai-scale-item{padding:12px 9px!important;break-inside:avoid;page-break-inside:avoid}
+    .bai-scale-grid{grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:12px!important}
+    .bai-scale-item{padding:14px 10px!important;break-inside:avoid;page-break-inside:avoid}
     .bai-scale-bar{height:8px!important;margin-bottom:8px!important}
-    .bai-scale-range{font-size:10.5px!important}
-    .bai-scale-title{font-size:10.5px!important;margin-top:3px!important}
+    .bai-scale-range{font-size:11px!important;margin-top:3px!important}
+    .bai-scale-title{font-size:11px!important}
 
-    /* Page 2 Fit for 21 Questions + Signature */
-    .bai-qa-card{break-before:page!important;page-break-before:always!important;margin-top:0!important}
+    /* Page 2: 21 Questions + Signature */
+    .bai-qa-card{break-before:page!important;page-break-before:always!important;break-inside:auto!important;page-break-inside:auto!important;margin-top:0!important}
     .bai-qa-table thead th{padding:6px 10px!important;font-size:9.5px!important}
     .bai-qa-table tbody td{padding:5px 10px!important;font-size:10px!important}
     .bai-qa-table tbody tr{break-inside:avoid;page-break-inside:avoid}
@@ -573,7 +573,7 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 
     window.addEventListener('beforeprint', function () {
-        baiChart.resize(410, 330);
+        baiChart.resize(410, 285);
     });
     window.addEventListener('afterprint', function () {
         baiChart.resize();
