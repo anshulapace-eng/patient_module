@@ -6,8 +6,10 @@ ob_start();
 
 require 'config.php';
 require 'ace-iii-assessment-schema.php';
+require_once 'assessment-session.php';
 
 $current_role = (int) ($_SESSION['role'] ?? 0);
+$current_user_id = (int) ($_SESSION['user_id'] ?? 0);
 if (!isset($_SESSION['user_login']) || !in_array($current_role, [1, 2], true)) {
     header('Location: login.php');
     exit;
@@ -15,7 +17,10 @@ if (!isset($_SESSION['user_login']) || !in_array($current_role, [1, 2], true)) {
 
 $page_title = 'ACE-III Assessment Records - Vimhans Academic';
 $records = [];
+$grouped_patients = [];
 $load_error = '';
+$ace_iii_schema_ready = $ace_iii_schema_ready && assessment_session_ensure_schema($conn, 'ace_iii_assessments');
+
 $success_msg = (string) ($_SESSION['ace_iii_saved'] ?? '');
 unset($_SESSION['ace_iii_saved']);
 $error_msg = (string) ($_SESSION['ace_iii_error'] ?? '');
@@ -25,113 +30,274 @@ if (!isset($_SESSION['ace_iii_records_csrf'])) {
     $_SESSION['ace_iii_records_csrf'] = bin2hex(random_bytes(32));
 }
 
-/* =========================================================
-   SINGLE & BULK DELETE HANDLER
-   ========================================================= */
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && $ace_iii_schema_ready) {
-    // 1. Single Delete
-    if (isset($_POST['delete_record_id'])) {
-        $posted_token = $_POST['csrf_token'] ?? '';
-        $delete_id = filter_var($_POST['delete_record_id'], FILTER_VALIDATE_INT);
-        $delete_id = ($delete_id === false || $delete_id < 1) ? 0 : (int) $delete_id;
+function ace_iii_records_escape($value)
+{
+    return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
+}
 
-        if (!is_string($posted_token) || !hash_equals($_SESSION['ace_iii_records_csrf'], $posted_token)) {
-            $_SESSION['ace_iii_error'] = 'Session expired. Please reload and try again.';
-        } elseif ($delete_id < 1) {
-            $_SESSION['ace_iii_error'] = 'Invalid assessment record selected.';
-        } else {
-            $check_stmt = $conn->prepare('SELECT patient_id FROM ace_iii_assessments WHERE id = ? LIMIT 1');
-            if ($check_stmt) {
-                $check_stmt->bind_param('i', $delete_id);
-                $check_stmt->execute();
-                $check_res = $check_stmt->get_result();
-                $row = $check_res ? $check_res->fetch_assoc() : null;
-                $check_stmt->close();
-
-                if (!$row) {
-                    $_SESSION['ace_iii_error'] = 'Record not found or already deleted.';
-                } elseif ($current_role !== 1 && (int) $row['patient_id'] !== (int) ($_SESSION['user_id'] ?? 0)) {
-                    $_SESSION['ace_iii_error'] = 'You do not have permission to delete this record.';
-                } else {
-                    $del_stmt = $conn->prepare('DELETE FROM ace_iii_assessments WHERE id = ? LIMIT 1');
-                    if ($del_stmt) {
-                        $del_stmt->bind_param('i', $delete_id);
-                        if ($del_stmt->execute()) {
-                            $_SESSION['ace_iii_saved'] = 'ACE-III assessment deleted successfully.';
-                        } else {
-                            error_log('ACE-III record delete failed: ' . $del_stmt->error);
-                            $_SESSION['ace_iii_error'] = 'Could not delete the assessment. Please try again.';
-                        }
-                        $del_stmt->close();
-                    } else {
-                        error_log('ACE-III record delete prepare failed: ' . $conn->error);
-                        $_SESSION['ace_iii_error'] = 'Could not prepare delete request.';
-                    }
-                }
-            } else {
-                $_SESSION['ace_iii_error'] = 'Could not verify record.';
+function ace_iii_get_initials($name)
+{
+    $parts = preg_split('/\s+/', trim((string) $name));
+    $initials = '';
+    foreach ($parts as $part) {
+        if ($part !== '') {
+            $initials .= strtoupper(substr($part, 0, 1));
+            if (strlen($initials) === 2) {
+                break;
             }
         }
+    }
+    return $initials !== '' ? $initials : 'PT';
+}
 
-        header('Location: ace-iii-assessment-records.php');
+function ace_iii_interpretation_meta($total)
+{
+    $sc = (float) $total;
+    if ($sc >= 88) {
+        return ['88–100 · Normal', 'normal'];
+    }
+    if ($sc >= 83) {
+        return ['83–87 · Borderline / MCI', 'borderline'];
+    }
+    return ['≤82 · Abnormal', 'abnormal'];
+}
+
+function ace_iii_status_meta($status)
+{
+    $st = strtolower(trim((string) $status));
+    if ($st === 'success') {
+        return ['Success', 'success'];
+    }
+    if ($st === 'draft') {
+        return ['Draft', 'draft'];
+    }
+    return ['Pending', 'pending'];
+}
+
+/* =========================================================
+   AJAX ENDPOINT: Fetch ACE-III Sessions for a Single Patient
+   ========================================================= */
+if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    header('Content-Type: application/json; charset=UTF-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+
+    $ajax_pid = filter_var($_GET['patient_id'] ?? null, FILTER_VALIDATE_INT);
+    if ($current_role === 2) {
+        $ajax_pid = $current_user_id;
+    }
+
+    if (!$ace_iii_schema_ready || $ajax_pid === false || $ajax_pid < 1) {
+        echo json_encode(['status' => 'error', 'rows' => []]);
         exit;
     }
 
-    // 2. Bulk Delete
-    if (isset($_POST['bulk_delete_submit'])) {
-        $posted_token = $_POST['csrf_token'] ?? '';
-        $raw_ids = isset($_POST['bulk_delete_ids']) && is_array($_POST['bulk_delete_ids']) ? $_POST['bulk_delete_ids'] : [];
-        $valid_ids = [];
+    $ajax_sql = "SELECT a.id, a.patient_id, a.assessment_date, a.session_number, a.total_score,
+                a.attention_score, a.memory_score, a.fluency_score, a.language_score,
+                a.visuospatial_score, a.status,
+                TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(NULLIF(c.last_name, '.'), ''))) AS clinician_name
+         FROM ace_iii_assessments a
+         INNER JOIN users u ON u.id = a.patient_id
+             AND u.role_id = 2
+             AND u.patient_id = " . PATIENT_SCOPE_ID . "
+         LEFT JOIN users c ON c.id = a.clinician_id
+         WHERE a.patient_id = ?
+         ORDER BY a.assessment_date DESC, a.id DESC";
 
-        foreach ($raw_ids as $raw_id) {
-            $id = filter_var($raw_id, FILTER_VALIDATE_INT);
-            if ($id !== false && $id > 0) {
-                $valid_ids[] = (int) $id;
+    $stmt = $conn->prepare($ajax_sql);
+    $rows = [];
+    if ($stmt) {
+        $stmt->bind_param('i', $ajax_pid);
+        if ($stmt->execute()) {
+            $res = $stmt->get_result();
+            while ($r = $res->fetch_assoc()) {
+                $sess_num = (int) ($r['session_number'] ?? 0);
+                $sess_label = $sess_num > 0 ? ('Session #' . $sess_num) : 'Session';
+                $total = (int) $r['total_score'];
+                list($interp_label, $interp_class) = ace_iii_interpretation_meta($total);
+                list($st_label, $st_class) = ace_iii_status_meta($r['status'] ?? 'Pending');
+
+                $can_edit = ($current_role === 1) || ($current_role === 2 && (int) $r['patient_id'] === $current_user_id);
+                $can_report = ($st_class === 'success');
+                $clinician_name = trim((string) $r['clinician_name']) ?: 'Waiting for scorer';
+
+                $rows[] = [
+                    'id'             => (int) $r['id'],
+                    'session_text'   => $sess_label,
+                    'session'        => '<strong>' . ace_iii_records_escape($sess_label) . '</strong>',
+                    'date'           => !empty($r['assessment_date']) ? date('d M Y', strtotime($r['assessment_date'])) : '—',
+                    'attn'           => '<span class="ace-domain-num">' . (int) $r['attention_score'] . '</span>',
+                    'mem'            => '<span class="ace-domain-num">' . (int) $r['memory_score'] . '</span>',
+                    'flu'            => '<span class="ace-domain-num">' . (int) $r['fluency_score'] . '</span>',
+                    'lang'           => '<span class="ace-domain-num">' . (int) $r['language_score'] . '</span>',
+                    'visuo'          => '<span class="ace-domain-num">' . (int) $r['visuospatial_score'] . '</span>',
+                    'total'          => '<span class="ace-records-total">' . $total . ' / 100</span>',
+                    'interpretation' => '<span class="ace-records-interpretation ' . $interp_class . '">' . ace_iii_records_escape($interp_label) . '</span>',
+                    'status'         => '<span class="ace-records-status ' . $st_class . '">' . ace_iii_records_escape($st_label) . '</span>',
+                    'clinician'      => ace_iii_records_escape($clinician_name),
+                    'can_report'     => $can_report,
+                    'can_edit'       => $can_edit,
+                    'can_delete'     => $can_edit,
+                ];
             }
         }
-        $valid_ids = array_values(array_unique($valid_ids));
+        $stmt->close();
+    }
 
-        if (!is_string($posted_token) || !hash_equals($_SESSION['ace_iii_records_csrf'], $posted_token)) {
-            $_SESSION['ace_iii_error'] = 'Session expired. Please reload and try again.';
-        } elseif (empty($valid_ids)) {
-            $_SESSION['ace_iii_error'] = 'Please select at least one record to delete.';
+    echo json_encode(['status' => 'ok', 'rows' => $rows], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+/* =========================================================
+   DELETE HANDLERS (Single, Patient, Bulk Patients, Bulk Sessions)
+   ========================================================= */
+if (
+    $_SERVER['REQUEST_METHOD'] === 'POST' && $ace_iii_schema_ready && (
+        isset($_POST['delete_record_id']) ||
+        isset($_POST['delete_patient_assessments']) ||
+        isset($_POST['bulk_delete_patients']) ||
+        isset($_POST['bulk_delete_sessions'])
+    )
+) {
+    $posted_token = $_POST['csrf_token'] ?? '';
+
+    if (!is_string($posted_token) || !hash_equals($_SESSION['ace_iii_records_csrf'], $posted_token)) {
+        $_SESSION['ace_iii_error'] = 'Session expired. Please reload and try again.';
+    } elseif (isset($_POST['delete_record_id'])) {
+        // 1. Delete Single Session
+        $delete_id = filter_var($_POST['delete_record_id'], FILTER_VALIDATE_INT);
+        if ($delete_id === false || $delete_id < 1) {
+            $_SESSION['ace_iii_error'] = 'Invalid assessment record selected.';
+        } else {
+            $sql = 'DELETE a FROM ace_iii_assessments a
+                    INNER JOIN users u ON u.id = a.patient_id AND u.role_id = 2 AND u.patient_id = ' . PATIENT_SCOPE_ID . '
+                    WHERE a.id = ?';
+            if ($current_role !== 1) {
+                $sql .= ' AND a.patient_id = ?';
+            }
+            $del_stmt = $conn->prepare($sql);
+            if ($del_stmt) {
+                if ($current_role === 1) {
+                    $del_stmt->bind_param('i', $delete_id);
+                } else {
+                    $del_stmt->bind_param('ii', $delete_id, $current_user_id);
+                }
+                if ($del_stmt->execute() && $del_stmt->affected_rows === 1) {
+                    $_SESSION['ace_iii_saved'] = 'ACE-III session deleted successfully.';
+                    $_SESSION['ace_iii_records_csrf'] = bin2hex(random_bytes(32));
+                } else {
+                    $_SESSION['ace_iii_error'] = 'Record not found or could not be deleted.';
+                }
+                $del_stmt->close();
+            } else {
+                $_SESSION['ace_iii_error'] = 'Could not prepare delete request.';
+            }
+        }
+    } elseif (isset($_POST['delete_patient_assessments'])) {
+        // 2. Delete All Sessions of One Patient
+        $del_pid = filter_var($_POST['patient_id'] ?? null, FILTER_VALIDATE_INT);
+        if ($current_role !== 1) {
+            $del_pid = $current_user_id;
+        }
+        if ($del_pid === false || $del_pid < 1) {
+            $_SESSION['ace_iii_error'] = 'Invalid patient reference.';
+        } else {
+            $del_stmt = $conn->prepare(
+                'DELETE a FROM ace_iii_assessments a
+                 INNER JOIN users u ON u.id = a.patient_id AND u.role_id = 2 AND u.patient_id = ' . PATIENT_SCOPE_ID . '
+                 WHERE a.patient_id = ?'
+            );
+            if ($del_stmt) {
+                $del_stmt->bind_param('i', $del_pid);
+                if ($del_stmt->execute() && $del_stmt->affected_rows >= 1) {
+                    $cnt = $del_stmt->affected_rows;
+                    $_SESSION['ace_iii_saved'] = $cnt . ' ACE-III assessment' . ($cnt === 1 ? '' : 's') . ' deleted successfully.';
+                    $_SESSION['ace_iii_records_csrf'] = bin2hex(random_bytes(32));
+                } else {
+                    $_SESSION['ace_iii_error'] = 'No matching records were deleted.';
+                }
+                $del_stmt->close();
+            }
+        }
+    } elseif (isset($_POST['bulk_delete_patients'])) {
+        // 3. Bulk Delete Selected Patients (Main Table)
+        $raw_ids = isset($_POST['patient_ids']) && is_array($_POST['patient_ids']) ? $_POST['patient_ids'] : [];
+        $valid_ids = array_values(array_unique(array_filter(array_map('intval', $raw_ids), function ($v) { return $v > 0; })));
+        if ($current_role !== 1) {
+            $valid_ids = in_array($current_user_id, $valid_ids, true) ? [$current_user_id] : [];
+        }
+
+        if (empty($valid_ids)) {
+            $_SESSION['ace_iii_error'] = 'Please select at least one patient.';
+        } else {
+            $placeholders = implode(',', array_fill(0, count($valid_ids), '?'));
+            $types = str_repeat('i', count($valid_ids));
+            $stmt = $conn->prepare(
+                "DELETE a FROM ace_iii_assessments a
+                 INNER JOIN users u ON u.id = a.patient_id AND u.role_id = 2 AND u.patient_id = " . PATIENT_SCOPE_ID . "
+                 WHERE a.patient_id IN ($placeholders)"
+            );
+            if ($stmt) {
+                $stmt->bind_param($types, ...$valid_ids);
+                if ($stmt->execute() && $stmt->affected_rows >= 1) {
+                    $cnt = $stmt->affected_rows;
+                    $_SESSION['ace_iii_saved'] = $cnt . ' ACE-III assessment' . ($cnt === 1 ? '' : 's') . ' deleted successfully.';
+                    $_SESSION['ace_iii_records_csrf'] = bin2hex(random_bytes(32));
+                } else {
+                    $_SESSION['ace_iii_error'] = 'Selected patient records could not be deleted.';
+                }
+                $stmt->close();
+            }
+        }
+    } elseif (isset($_POST['bulk_delete_sessions'])) {
+        // 4. Bulk Delete Selected Sessions (Modal Table)
+        $raw_ids = isset($_POST['session_ids']) && is_array($_POST['session_ids']) ? $_POST['session_ids'] : [];
+        $valid_ids = array_values(array_unique(array_filter(array_map('intval', $raw_ids), function ($v) { return $v > 0; })));
+
+        if (empty($valid_ids)) {
+            $_SESSION['ace_iii_error'] = 'Please select at least one session.';
         } else {
             $placeholders = implode(',', array_fill(0, count($valid_ids), '?'));
             if ($current_role === 1) {
-                $sql = "DELETE FROM ace_iii_assessments WHERE id IN ($placeholders)";
+                $sql = "DELETE a FROM ace_iii_assessments a
+                        INNER JOIN users u ON u.id = a.patient_id AND u.role_id = 2 AND u.patient_id = " . PATIENT_SCOPE_ID . "
+                        WHERE a.id IN ($placeholders)";
                 $types = str_repeat('i', count($valid_ids));
                 $params = $valid_ids;
             } else {
-                $sql = "DELETE FROM ace_iii_assessments WHERE id IN ($placeholders) AND patient_id = ?";
+                $sql = "DELETE a FROM ace_iii_assessments a
+                        INNER JOIN users u ON u.id = a.patient_id AND u.role_id = 2 AND u.patient_id = " . PATIENT_SCOPE_ID . "
+                        WHERE a.id IN ($placeholders) AND a.patient_id = ?";
                 $types = str_repeat('i', count($valid_ids)) . 'i';
-                $params = array_merge($valid_ids, [(int) ($_SESSION['user_id'] ?? 0)]);
+                $params = array_merge($valid_ids, [$current_user_id]);
             }
-
-            $bulk_stmt = $conn->prepare($sql);
-            if ($bulk_stmt) {
-                $bulk_stmt->bind_param($types, ...$params);
-                if ($bulk_stmt->execute()) {
-                    $deleted_count = (int) $bulk_stmt->affected_rows;
-                    if ($deleted_count > 0) {
-                        $_SESSION['ace_iii_saved'] = $deleted_count . ' ACE-III assessment' . ($deleted_count > 1 ? 's' : '') . ' deleted successfully.';
-                    } else {
-                        $_SESSION['ace_iii_error'] = 'No matching records were deleted.';
-                    }
+            $stmt = $conn->prepare($sql);
+            if ($stmt) {
+                $stmt->bind_param($types, ...$params);
+                if ($stmt->execute() && $stmt->affected_rows >= 1) {
+                    $cnt = $stmt->affected_rows;
+                    $_SESSION['ace_iii_saved'] = $cnt . ' ACE-III assessment' . ($cnt === 1 ? '' : 's') . ' deleted successfully.';
+                    $_SESSION['ace_iii_records_csrf'] = bin2hex(random_bytes(32));
                 } else {
-                    error_log('ACE-III bulk delete failed: ' . $bulk_stmt->error);
-                    $_SESSION['ace_iii_error'] = 'Could not delete selected assessments. Please try again.';
+                    $_SESSION['ace_iii_error'] = 'Selected sessions could not be deleted.';
                 }
-                $bulk_stmt->close();
-            } else {
-                error_log('ACE-III bulk delete prepare failed: ' . $conn->error);
-                $_SESSION['ace_iii_error'] = 'Could not prepare bulk delete request.';
+                $stmt->close();
             }
         }
-
-        header('Location: ace-iii-assessment-records.php');
-        exit;
     }
+
+    header('Location: ace-iii-assessment-records.php');
+    exit;
 }
+
+/* =========================================================
+   MAIN TABLE QUERY (Grouped Summary per Patient)
+   ========================================================= */
+$completed_count = 0;
+$pending_draft_count = 0;
+$completed_score_sum = 0;
 
 if (!$ace_iii_schema_ready) {
     $load_error = 'Assessment records are unavailable. Please contact the system administrator.';
@@ -145,7 +311,7 @@ if (!$ace_iii_schema_ready) {
          INNER JOIN users u ON u.id = a.patient_id AND u.role_id = 2 AND u.patient_id = " . PATIENT_SCOPE_ID . "
          LEFT JOIN users c ON c.id = a.clinician_id";
     if ($current_role === 2) {
-        $query .= ' WHERE a.patient_id = ' . (int) ($_SESSION['user_id'] ?? 0);
+        $query .= ' WHERE a.patient_id = ' . $current_user_id;
     }
     $query .= ' ORDER BY a.assessment_date DESC, a.id DESC';
 
@@ -153,6 +319,49 @@ if (!$ace_iii_schema_ready) {
     if ($result) {
         while ($row = $result->fetch_assoc()) {
             $records[] = $row;
+            $pid = (int) $row['patient_id'];
+            $patient_name = trim((string) $row['patient_name']) ?: 'Unknown patient';
+            $st = strtolower(trim((string) ($row['status'] ?? 'Pending')));
+
+            if ($st === 'success') {
+                $completed_count++;
+                $completed_score_sum += (int) $row['total_score'];
+            } else {
+                $pending_draft_count++;
+            }
+
+            if (!isset($grouped_patients[$pid])) {
+                $grouped_patients[$pid] = [
+                    'patient_id'      => $pid,
+                    'patient_name'    => $patient_name,
+                    'latest'          => $row,
+                    'session_count'   => 1,
+                    'attn_sum'        => (int) $row['attention_score'],
+                    'mem_sum'         => (int) $row['memory_score'],
+                    'flu_sum'         => (int) $row['fluency_score'],
+                    'lang_sum'        => (int) $row['language_score'],
+                    'visuo_sum'       => (int) $row['visuospatial_score'],
+                    'total_sum'       => (int) $row['total_score'],
+                    'has_pending'     => ($st !== 'success' && $st !== 'draft'),
+                    'has_draft'       => ($st === 'draft'),
+                    'has_success'     => ($st === 'success'),
+                ];
+            } else {
+                $grouped_patients[$pid]['session_count']++;
+                $grouped_patients[$pid]['attn_sum']  += (int) $row['attention_score'];
+                $grouped_patients[$pid]['mem_sum']   += (int) $row['memory_score'];
+                $grouped_patients[$pid]['flu_sum']   += (int) $row['fluency_score'];
+                $grouped_patients[$pid]['lang_sum']  += (int) $row['language_score'];
+                $grouped_patients[$pid]['visuo_sum'] += (int) $row['visuospatial_score'];
+                $grouped_patients[$pid]['total_sum'] += (int) $row['total_score'];
+                if ($st === 'success') {
+                    $grouped_patients[$pid]['has_success'] = true;
+                } elseif ($st === 'draft') {
+                    $grouped_patients[$pid]['has_draft'] = true;
+                } else {
+                    $grouped_patients[$pid]['has_pending'] = true;
+                }
+            }
         }
     } else {
         error_log('ACE-III records query failed: ' . $conn->error);
@@ -160,27 +369,9 @@ if (!$ace_iii_schema_ready) {
     }
 }
 
-// Summary KPIs
 $total_count = count($records);
-$completed_count = 0;
-$pending_draft_count = 0;
-$completed_score_sum = 0;
-
-foreach ($records as $r) {
-    $st = strtolower(trim((string) ($r['status'] ?? 'Pending')));
-    if ($st === 'success') {
-        $completed_count++;
-        $completed_score_sum += (int) $r['total_score'];
-    } else {
-        $pending_draft_count++;
-    }
-}
+$total_patients = count($grouped_patients);
 $avg_completed_score = $completed_count > 0 ? round($completed_score_sum / $completed_count, 1) : 0;
-
-function ace_iii_records_escape($value)
-{
-    return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
-}
 
 require 'layout/base.php';
 ?>
@@ -198,9 +389,9 @@ require 'layout/base.php';
     }
 
     .ace-records {
-        max-width: 1420px;
+        max-width: 1440px;
         margin: 0 auto;
-        padding: 24px 20px 48px;
+        padding: 20px 16px 40px;
         color: var(--ar-text);
         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     }
@@ -232,50 +423,12 @@ require 'layout/base.php';
         transition: opacity 0.25s ease, transform 0.25s ease;
     }
 
-    .ace-toast-popup.is-success {
-        background: #ecfdf5;
-        border: 1px solid #a7f3d0;
-        border-left: 4px solid #0f766e;
-        color: #065f46;
-    }
-
-    .ace-toast-popup.is-error {
-        background: #fef2f2;
-        border: 1px solid #fecaca;
-        border-left: 4px solid #dc2626;
-        color: #991b1b;
-    }
-
-    .ace-toast-popup.is-hiding {
-        opacity: 0;
-        transform: translateX(20px);
-    }
-
-    .ace-toast-close {
-        background: transparent;
-        border: none;
-        color: inherit;
-        font-size: 18px;
-        line-height: 1;
-        cursor: pointer;
-        opacity: 0.7;
-        padding: 0 2px;
-    }
-
-    .ace-toast-close:hover {
-        opacity: 1;
-    }
-
-    @keyframes aceToastIn {
-        from {
-            opacity: 0;
-            transform: translateX(24px);
-        }
-        to {
-            opacity: 1;
-            transform: translateX(0);
-        }
-    }
+    .ace-toast-popup.is-success { background: #ecfdf5; border: 1px solid #a7f3d0; border-left: 4px solid #0f766e; color: #065f46; }
+    .ace-toast-popup.is-error { background: #fef2f2; border: 1px solid #fecaca; border-left: 4px solid #dc2626; color: #991b1b; }
+    .ace-toast-popup.is-hiding { opacity: 0; transform: translateX(20px); }
+    .ace-toast-close { background: transparent; border: none; color: inherit; font-size: 18px; line-height: 1; cursor: pointer; opacity: 0.7; padding: 0 2px; }
+    .ace-toast-close:hover { opacity: 1; }
+    @keyframes aceToastIn { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: translateX(0); } }
 
     /* Header Banner */
     .ace-records-head {
@@ -283,8 +436,8 @@ require 'layout/base.php';
         border: 1px solid var(--ar-border);
         border-top: 4px solid var(--ar-primary);
         border-radius: 14px;
-        padding: 20px 24px;
-        margin-bottom: 20px;
+        padding: 18px 24px;
+        margin-bottom: 18px;
         display: flex;
         justify-content: space-between;
         align-items: center;
@@ -304,28 +457,17 @@ require 'layout/base.php';
         font-weight: 800;
         text-transform: uppercase;
         letter-spacing: 0.07em;
-        margin-bottom: 8px;
+        margin-bottom: 6px;
     }
 
-    .ace-records-head h1 {
-        margin: 0;
-        color: var(--ar-text);
-        font-size: 22px;
-        font-weight: 800;
-        letter-spacing: -0.01em;
-    }
-
-    .ace-records-head p {
-        margin: 4px 0 0;
-        color: var(--ar-muted);
-        font-size: 13px;
-    }
+    .ace-records-head h1 { margin: 0 0 3px; color: var(--ar-text); font-size: 22px; font-weight: 800; letter-spacing: -0.01em; }
+    .ace-records-head p { margin: 0; color: var(--ar-muted); font-size: 13px; }
 
     .ace-new-btn {
         display: inline-flex;
         align-items: center;
         gap: 7px;
-        padding: 10px 18px;
+        padding: 9px 16px;
         border-radius: 9px;
         background: var(--ar-primary);
         border: 1px solid var(--ar-primary);
@@ -337,185 +479,38 @@ require 'layout/base.php';
         box-shadow: 0 2px 8px rgba(15, 118, 110, 0.22);
         transition: all 0.16s ease;
     }
-
-    .ace-new-btn:hover {
-        background: var(--ar-primary-dark);
-        border-color: var(--ar-primary-dark);
-        color: #fff;
-        transform: translateY(-1px);
-    }
+    .ace-new-btn:hover { background: var(--ar-primary-dark); border-color: var(--ar-primary-dark); color: #fff; transform: translateY(-1px); }
 
     /* Summary KPI Cards */
-    .ace-kpi-grid {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 14px;
-        margin-bottom: 20px;
-    }
-
-    .ace-kpi-card {
-        background: #fff;
-        border: 1px solid var(--ar-border);
-        border-radius: 12px;
-        padding: 15px 18px;
-        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-    }
-
-    .ace-kpi-label {
-        font-size: 11px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        color: var(--ar-muted);
-    }
-
-    .ace-kpi-value {
-        font-size: 24px;
-        font-weight: 800;
-        line-height: 1.15;
-        color: var(--ar-text);
-    }
-
+    .ace-kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
+    .ace-kpi-card { background: #fff; border: 1px solid var(--ar-border); border-radius: 12px; padding: 14px 18px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03); display: flex; flex-direction: column; gap: 3px; }
+    .ace-kpi-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ar-muted); }
+    .ace-kpi-value { font-size: 22px; font-weight: 800; line-height: 1.15; color: var(--ar-text); }
     .ace-kpi-value.is-teal { color: var(--ar-primary); }
     .ace-kpi-value.is-amber { color: #b45309; }
 
     /* Table Panel */
-    .ace-records-panel {
-        overflow: hidden;
-        border: 1px solid var(--ar-border);
-        border-radius: 14px;
-        background: #fff;
-        box-shadow: var(--ar-shadow);
-    }
+    .ace-records-panel { overflow: hidden; border: 1px solid var(--ar-border); border-radius: 14px; background: #fff; box-shadow: var(--ar-shadow); }
+    .ace-panel-head { background: linear-gradient(to right, #f8fafc, #f1f5f9); border-bottom: 1px solid var(--ar-border); border-left: 4px solid var(--ar-primary); padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .ace-panel-head h2 { margin: 0; font-size: 13.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ar-text); }
+    .ace-count-pill { background: var(--ar-primary-soft); color: var(--ar-primary); border: 1px solid var(--ar-primary-border); padding: 3px 11px; border-radius: 999px; font-size: 11.5px; font-weight: 700; }
 
-    .ace-panel-head {
-        background: linear-gradient(to right, #f8fafc, #f1f5f9);
-        border-bottom: 1px solid var(--ar-border);
-        border-left: 4px solid var(--ar-primary);
-        padding: 14px 20px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 12px;
-        flex-wrap: wrap;
-    }
+    /* Compact Table */
+    .ace-table-wrap { padding: 12px 18px 16px; }
+    .ace-records-table { width: 100% !important; border-collapse: separate; border-spacing: 0; }
+    .ace-records-table thead th { background: #f8fafc; color: #475569; font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; padding: 9px 10px; border-top: 1px solid var(--ar-border); border-bottom: 1.5px solid var(--ar-border); white-space: nowrap; text-align: left; }
+    .ace-records-table tbody td { padding: 8px 10px; border-bottom: 1px solid var(--ar-border-soft); font-size: 12.5px; color: #334155; vertical-align: middle; line-height: 1.25; }
+    .ace-records-table tbody tr { transition: background-color 0.15s ease; }
+    .ace-records-table tbody tr:hover { background: #f8fafc; }
+    .ace-records-table tbody tr:last-child td { border-bottom: 0; }
 
-    .ace-panel-head h2 {
-        margin: 0;
-        font-size: 13.5px;
-        font-weight: 800;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: var(--ar-text);
-    }
+    /* Patient Identity */
+    .patient-identity { display: flex; align-items: center; gap: 9px; }
+    .patient-avatar { width: 28px; height: 28px; border-radius: 7px; background: linear-gradient(135deg, #0f766e, #0891b2); color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; flex-shrink: 0; }
+    .ace-patient-name { font-weight: 700; color: var(--ar-text); white-space: nowrap; }
+    .ace-domain-num { font-weight: 600; color: #475569; text-align: center; }
 
-    .ace-panel-head-right {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        flex-wrap: wrap;
-    }
-
-    .ace-bulk-delete-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 6px 13px;
-        border-radius: 8px;
-        background: #dc2626;
-        border: 1px solid #dc2626;
-        color: #fff;
-        font-size: 12px;
-        font-weight: 700;
-        cursor: pointer;
-        transition: all 0.16s ease;
-    }
-
-    .ace-bulk-delete-btn:hover {
-        background: #b91c1c;
-        border-color: #b91c1c;
-    }
-
-    .ace-bulk-delete-btn.is-hidden {
-        display: none;
-    }
-
-    .ace-count-pill {
-        background: var(--ar-primary-soft);
-        color: var(--ar-primary);
-        border: 1px solid var(--ar-primary-border);
-        padding: 3px 11px;
-        border-radius: 999px;
-        font-size: 11.5px;
-        font-weight: 700;
-    }
-
-    .ace-table-wrap {
-        padding: 14px 20px 20px;
-    }
-
-    .ace-records-table {
-        width: 100% !important;
-        border-collapse: collapse;
-        border-spacing: 0;
-    }
-
-    .ace-records-table thead th {
-        background: #f8fafc;
-        color: #475569;
-        font-size: 10.5px;
-        font-weight: 800;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        padding: 12px 10px;
-        border-bottom: 1px solid var(--ar-border);
-        white-space: nowrap;
-        text-align: left;
-    }
-
-    .ace-records-table tbody td {
-        padding: 12px 10px;
-        border-bottom: 1px solid var(--ar-border-soft);
-        font-size: 12.5px;
-        color: #334155;
-        vertical-align: middle;
-    }
-
-    .ace-records-table tbody tr {
-        transition: background-color 0.15s ease;
-    }
-
-    .ace-records-table tbody tr:hover {
-        background: #f8fafc;
-    }
-
-    .ace-check-col {
-        width: 36px;
-        text-align: center !important;
-    }
-
-    .ace-row-check {
-        width: 16px;
-        height: 16px;
-        cursor: pointer;
-        accent-color: var(--ar-primary);
-        vertical-align: middle;
-    }
-
-    .ace-patient-name {
-        font-weight: 700;
-        color: var(--ar-text);
-    }
-
-    .ace-domain-num {
-        font-weight: 600;
-        color: #475569;
-        text-align: center;
-    }
-
+    /* Exact Original Total, Interpretation & Status Designs */
     .ace-records-total {
         display: inline-flex;
         align-items: center;
@@ -537,7 +532,6 @@ require 'layout/base.php';
         font-size: 11.5px;
         white-space: nowrap;
     }
-
     .ace-records-interpretation.normal { background: #dcfce7; color: #166534; }
     .ace-records-interpretation.borderline { background: #fef3c7; color: #92400e; }
     .ace-records-interpretation.abnormal { background: #fee2e2; color: #991b1b; }
@@ -552,399 +546,255 @@ require 'layout/base.php';
         font-size: 11.5px;
         white-space: nowrap;
     }
-
-    .ace-records-status::before {
-        content: "";
-        width: 6px;
-        height: 6px;
-        border-radius: 50%;
-        background: currentColor;
-    }
-
+    .ace-records-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
     .ace-records-status.success { background: #dcfce7; color: #166534; }
     .ace-records-status.pending { background: #fef3c7; color: #92400e; }
     .ace-records-status.draft { background: #e2e8f0; color: #475569; }
 
-    .ace-records-actions {
-        display: flex;
-        align-items: center;
-        gap: 7px;
-        white-space: nowrap;
-    }
+    /* Compact Action Buttons */
+    .ace-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 7px; font-size: 12.5px; transition: all 0.15s ease; cursor: pointer; }
+    .ace-chart-btn { border: 1px solid #c7d2fe; background: #eef2ff; color: #4338ca; }
+    .ace-chart-btn:hover { background: #4338ca; border-color: #4338ca; color: #fff; }
+    .ace-delete-btn { border: 1px solid #fecaca; background: #fff; color: #dc2626; }
+    .ace-delete-btn:hover { background: #dc2626; border-color: #dc2626; color: #fff; }
 
-    .ace-records-action {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 5px;
-        padding: 6px 11px;
-        border-radius: 7px;
-        background: var(--ar-primary);
-        color: #fff;
-        text-decoration: none;
-        font-size: 12px;
-        font-weight: 700;
-        border: 1px solid var(--ar-primary);
-        transition: all 0.16s ease;
-        line-height: 1.2;
-    }
+    .ace-records-empty { padding: 44px 20px; color: var(--ar-muted); text-align: center; font-size: 13.5px; }
 
-    .ace-records-action:hover {
-        background: var(--ar-primary-dark);
-        border-color: var(--ar-primary-dark);
-        color: #fff;
-        transform: translateY(-1px);
-    }
-
-    .ace-records-action.secondary {
-        background: #fff;
-        color: var(--ar-primary);
-        border-color: #cbd5e1;
-    }
-
-    .ace-records-action.secondary:hover {
-        background: var(--ar-primary);
-        color: #fff;
-        border-color: var(--ar-primary);
-    }
-
-    .ace-records-action.danger {
-        background: #fff;
-        color: #dc2626;
-        border-color: #fecaca;
-        cursor: pointer;
-    }
-
-    .ace-records-action.danger:hover {
-        background: #dc2626;
-        color: #fff;
-        border-color: #dc2626;
-    }
-
-    .ace-delete-form {
-        display: inline-flex;
-        margin: 0;
-    }
-
-    .ace-records-empty {
-        padding: 44px 20px;
-        color: var(--ar-muted);
-        text-align: center;
-        font-size: 13.5px;
-    }
-
-    @media (max-width: 1024px) {
-        .ace-kpi-grid {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-    }
-
+    @media (max-width: 1024px) { .ace-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     @media (max-width: 768px) {
-        .ace-records { padding: 16px 12px 32px; }
-        .ace-records-head {
-            flex-direction: column;
-            align-items: flex-start;
-        }
+        .ace-records { padding: 14px 10px 28px; }
+        .ace-records-head { flex-direction: column; align-items: flex-start; padding: 16px; }
         .ace-new-btn { width: 100%; justify-content: center; }
-        .ace-table-wrap { padding: 10px 12px 16px; }
+        .ace-table-wrap { padding: 10px 12px 14px; }
     }
-
-    @media (max-width: 480px) {
-        .ace-kpi-grid {
-            grid-template-columns: 1fr;
-        }
-    }
+    @media (max-width: 480px) { .ace-kpi-grid { grid-template-columns: 1fr; } }
 </style>
 
-<div class="ace-records">
-    <!-- Top-Right Toast Popup -->
-    <?php if ($success_msg !== '' || $error_msg !== ''): ?>
-        <div class="ace-toast-stack" id="aceToastStack">
-            <?php if ($success_msg !== ''): ?>
-                <div class="ace-toast-popup is-success" role="status">
-                    <span><?php echo ace_iii_records_escape($success_msg); ?></span>
-                    <button type="button" class="ace-toast-close" aria-label="Close">&times;</button>
-                </div>
-            <?php endif; ?>
-            <?php if ($error_msg !== ''): ?>
-                <div class="ace-toast-popup is-error" role="alert">
-                    <span><?php echo ace_iii_records_escape($error_msg); ?></span>
-                    <button type="button" class="ace-toast-close" aria-label="Close">&times;</button>
-                </div>
-            <?php endif; ?>
-        </div>
-    <?php endif; ?>
-
-    <!-- Header Banner -->
-    <header class="ace-records-head">
-        <div>
-            <div class="ace-head-eyebrow">Cognitive Assessments</div>
-            <h1>ACE-III Assessment Records</h1>
-            <p>Saved Addenbrooke's Cognitive Examination scores by patient and examination date.</p>
-        </div>
-        <a class="ace-new-btn" href="ace-iii-assessments.php">
-            <i class="bi bi-plus-lg" aria-hidden="true"></i>
-            <span>New Assessment</span>
-        </a>
-    </header>
-
-    <!-- KPI Summary Row -->
-    <?php if ($load_error === '' && !empty($records)): ?>
-        <div class="ace-kpi-grid">
-            <div class="ace-kpi-card">
-                <span class="ace-kpi-label">Total Assessments</span>
-                <span class="ace-kpi-value"><?php echo (int) $total_count; ?></span>
-            </div>
-            <div class="ace-kpi-card">
-                <span class="ace-kpi-label">Completed (Success)</span>
-                <span class="ace-kpi-value is-teal"><?php echo (int) $completed_count; ?></span>
-            </div>
-            <div class="ace-kpi-card">
-                <span class="ace-kpi-label">Pending / Draft</span>
-                <span class="ace-kpi-value is-amber"><?php echo (int) $pending_draft_count; ?></span>
-            </div>
-            <div class="ace-kpi-card">
-                <span class="ace-kpi-label">Avg. Completed Score</span>
-                <span class="ace-kpi-value is-teal">
-                    <?php echo $completed_count > 0 ? ace_iii_records_escape($avg_completed_score . ' / 100') : '—'; ?>
-                </span>
-            </div>
-        </div>
-    <?php endif; ?>
-
-    <!-- Records Table Panel -->
-    <section class="ace-records-panel">
-        <div class="ace-panel-head">
-            <h2>Assessment History</h2>
-            <div class="ace-panel-head-right">
-                <form method="post" id="aceBulkDeleteForm" class="ace-delete-form">
-                    <input type="hidden" name="csrf_token" value="<?php echo ace_iii_records_escape($_SESSION['ace_iii_records_csrf']); ?>">
-                    <input type="hidden" name="bulk_delete_submit" value="1">
-                    <div id="aceBulkIdsContainer"></div>
-                    <button type="submit" id="aceBulkDeleteBtn" class="ace-bulk-delete-btn is-hidden">
-                        <i class="bi bi-trash" aria-hidden="true"></i>
-                        <span>Delete Selected (<span id="aceSelectedCount">0</span>)</span>
-                    </button>
-                </form>
-                <span class="ace-count-pill"><?php echo (int) $total_count; ?> Records</span>
-            </div>
-        </div>
-
-        <?php if ($load_error !== ''): ?>
-            <div class="ace-records-empty text-danger" role="alert"><?php echo ace_iii_records_escape($load_error); ?></div>
-        <?php elseif (empty($records)): ?>
-            <div class="ace-records-empty">No ACE-III assessments have been saved yet.</div>
-        <?php else: ?>
-            <div class="table-responsive ace-table-wrap">
-                <table class="ace-records-table custom-datatable">
-                    <thead>
-                        <tr>
-                            <th class="ace-check-col" data-orderable="false">
-                                <input type="checkbox" id="aceSelectAll" class="ace-row-check" aria-label="Select all records">
-                            </th>
-                            <th>Date</th>
-                            <th>Patient</th>
-                            <th class="text-center">Attn /18</th>
-                            <th class="text-center">Mem /26</th>
-                            <th class="text-center">Flu /14</th>
-                            <th class="text-center">Lang /26</th>
-                            <th class="text-center">Visuo /16</th>
-                            <th>Total /100</th>
-                            <th>Interpretation</th>
-                            <th>Status</th>
-                            <th>Clinician</th>
-                            <th>Action</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <?php foreach ($records as $record):
-                            $record_status = strtolower(trim((string) ($record['status'] ?? 'Pending')));
-                            if ($record_status === 'success') {
-                                $status_label = 'Success';
-                                $status_class = 'success';
-                            } elseif ($record_status === 'draft') {
-                                $status_label = 'Draft';
-                                $status_class = 'draft';
-                            } else {
-                                $status_label = 'Pending';
-                                $status_class = 'pending';
-                            }
-                            $can_edit_record = $current_role === 1 || ($current_role === 2 && (int) $record['patient_id'] === (int) ($_SESSION['user_id'] ?? 0));
-                            $can_view_report = $record_status === 'success';
-                            $record_total = (int) $record['total_score'];
-                            if ($record_total >= 88) {
-                                $interpretation_label = '88–100 · Normal';
-                                $interpretation_class = 'normal';
-                            } elseif ($record_total >= 83) {
-                                $interpretation_label = '83–87 · Borderline / MCI';
-                                $interpretation_class = 'borderline';
-                            } else {
-                                $interpretation_label = '≤82 · Abnormal';
-                                $interpretation_class = 'abnormal';
-                            }
-                        ?>
-                            <tr>
-                                <td class="ace-check-col">
-                                    <?php if ($can_edit_record): ?>
-                                        <input type="checkbox" class="ace-row-check ace-record-checkbox" value="<?php echo (int) $record['id']; ?>" aria-label="Select record <?php echo (int) $record['id']; ?>">
-                                    <?php endif; ?>
-                                </td>
-                                <td data-order="<?php echo ace_iii_records_escape($record['assessment_date']); ?>" style="white-space:nowrap;">
-                                    <?php echo ace_iii_records_escape(date('d M Y', strtotime($record['assessment_date']))); ?>
-                                </td>
-                                <td class="ace-patient-name">
-                                    <?php echo ace_iii_records_escape(trim($record['patient_name']) ?: 'Unknown patient'); ?>
-                                    <br><small>Session #: <?php echo (int) ($record['session_number'] ?? 0) > 0 ? (int) $record['session_number'] : '—'; ?></small>
-                                </td>
-                                <td class="ace-domain-num"><?php echo (int) $record['attention_score']; ?></td>
-                                <td class="ace-domain-num"><?php echo (int) $record['memory_score']; ?></td>
-                                <td class="ace-domain-num"><?php echo (int) $record['fluency_score']; ?></td>
-                                <td class="ace-domain-num"><?php echo (int) $record['language_score']; ?></td>
-                                <td class="ace-domain-num"><?php echo (int) $record['visuospatial_score']; ?></td>
-                                <td>
-                                    <span class="ace-records-total"><?php echo $record_total; ?> / 100</span>
-                                </td>
-                                <td>
-                                    <span class="ace-records-interpretation <?php echo $interpretation_class; ?>">
-                                        <?php echo ace_iii_records_escape($interpretation_label); ?>
-                                    </span>
-                                </td>
-                                <td>
-                                    <span class="ace-records-status <?php echo $status_class; ?>">
-                                        <?php echo ace_iii_records_escape($status_label); ?>
-                                    </span>
-                                </td>
-                                <td>
-                                    <?php echo ace_iii_records_escape(trim($record['clinician_name']) ?: 'Waiting for scorer'); ?>
-                                </td>
-                                <td>
-                                    <div class="ace-records-actions">
-                                        <?php if ($can_view_report): ?>
-                                            <a class="ace-records-action" href="ace-iii-assessment-score.php?id=<?php echo (int) $record['id']; ?>">
-                                                <i class="bi bi-file-earmark-bar-graph" aria-hidden="true"></i>
-                                                <span>Report</span>
-                                            </a>
-                                        <?php endif; ?>
-                                        <?php if ($can_edit_record): ?>
-                                            <a class="ace-records-action secondary" href="ace-iii-assessments.php?edit_id=<?php echo (int) $record['id']; ?>">
-                                                <i class="bi bi-pencil-square" aria-hidden="true"></i>
-                                                <span>Edit</span>
-                                            </a>
-                                            <form method="post" class="ace-delete-form" onsubmit="return confirm('Are you sure you want to delete this ACE-III assessment? This action cannot be undone.');">
-                                                <input type="hidden" name="csrf_token" value="<?php echo ace_iii_records_escape($_SESSION['ace_iii_records_csrf']); ?>">
-                                                <input type="hidden" name="delete_record_id" value="<?php echo (int) $record['id']; ?>">
-                                                <button type="submit" class="ace-records-action danger">
-                                                    <i class="bi bi-trash" aria-hidden="true"></i>
-                                                    <span>Delete</span>
-                                                </button>
-                                            </form>
-                                        <?php endif; ?>
-                                        <?php if (!$can_view_report && !$can_edit_record): ?>
-                                            <span class="text-muted">—</span>
-                                        <?php endif; ?>
-                                    </div>
-                                </td>
-                            </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
+<div class="container-fluid py-2 px-2 px-md-4">
+    <div class="ace-records">
+        <!-- Top-Right Toast Popup -->
+        <?php if ($success_msg !== '' || $error_msg !== ''): ?>
+            <div class="ace-toast-stack" id="aceToastStack">
+                <?php if ($success_msg !== ''): ?>
+                    <div class="ace-toast-popup is-success" role="status">
+                        <span><?php echo ace_iii_records_escape($success_msg); ?></span>
+                        <button type="button" class="ace-toast-close" aria-label="Close">&times;</button>
+                    </div>
+                <?php endif; ?>
+                <?php if ($error_msg !== ''): ?>
+                    <div class="ace-toast-popup is-error" role="alert">
+                        <span><?php echo ace_iii_records_escape($error_msg); ?></span>
+                        <button type="button" class="ace-toast-close" aria-label="Close">&times;</button>
+                    </div>
+                <?php endif; ?>
             </div>
         <?php endif; ?>
-    </section>
+
+        <!-- Header Banner -->
+        <header class="ace-records-head">
+            <div>
+                <div class="ace-head-eyebrow">Cognitive Assessments</div>
+                <h1>ACE-III Assessment Records</h1>
+                <p>Saved Addenbrooke's Cognitive Examination scores by patient and examination date.</p>
+            </div>
+            <a class="ace-new-btn" href="ace-iii-assessments.php">
+                <i class="bi bi-plus-lg" aria-hidden="true"></i>
+                <span>New Assessment</span>
+            </a>
+        </header>
+
+        <!-- KPI Summary Row -->
+        <?php if ($load_error === '' && !empty($records)): ?>
+            <div class="ace-kpi-grid">
+                <div class="ace-kpi-card">
+                    <span class="ace-kpi-label">Total Assessments</span>
+                    <span class="ace-kpi-value"><?php echo (int) $total_count; ?></span>
+                </div>
+                <div class="ace-kpi-card">
+                    <span class="ace-kpi-label">Completed (Success)</span>
+                    <span class="ace-kpi-value is-teal"><?php echo (int) $completed_count; ?></span>
+                </div>
+                <div class="ace-kpi-card">
+                    <span class="ace-kpi-label">Pending / Draft</span>
+                    <span class="ace-kpi-value is-amber"><?php echo (int) $pending_draft_count; ?></span>
+                </div>
+                <div class="ace-kpi-card">
+                    <span class="ace-kpi-label">Avg. Completed Score</span>
+                    <span class="ace-kpi-value is-teal">
+                        <?php echo $completed_count > 0 ? ace_iii_records_escape($avg_completed_score . ' / 100') : '—'; ?>
+                    </span>
+                </div>
+            </div>
+        <?php endif; ?>
+
+        <!-- Records Table Panel -->
+        <section class="ace-records-panel">
+            <div class="ace-panel-head">
+                <h2>Assessment History</h2>
+                <div class="d-flex align-items-center gap-2">
+                    <button type="button" id="mainBulkDeleteBtn" class="btn btn-sm btn-danger d-none">
+                        <i class="bi bi-trash me-1"></i> Delete Selected (<span id="mainSelectedCount">0</span>)
+                    </button>
+                    <span class="ace-count-pill">
+                        <?php echo $total_patients; ?> Patient<?php echo $total_patients === 1 ? '' : 's'; ?>
+                        &middot;
+                        <?php echo $total_count; ?> Session<?php echo $total_count === 1 ? '' : 's'; ?>
+                    </span>
+                </div>
+            </div>
+
+            <?php if ($load_error !== ''): ?>
+                <div class="ace-records-empty text-danger" role="alert"><?php echo ace_iii_records_escape($load_error); ?></div>
+            <?php elseif (empty($grouped_patients)): ?>
+                <div class="ace-records-empty">No ACE-III assessments have been saved yet.</div>
+            <?php else: ?>
+                <div class="table-responsive ace-table-wrap">
+                    <table id="aceRecordsTable" class="ace-records-table custom-datatable">
+    <thead>
+        <tr>
+            <th class="no-sort text-center" style="width: 34px;">
+                <input type="checkbox" class="form-check-input js-main-select-all" aria-label="Select all patients">
+            </th>
+            <th>Date</th>
+            <th>Patient</th>
+            <th>Sessions</th>
+            <th>Status</th>
+            <th>Clinician</th>
+            <th class="no-sort">Action</th>
+        </tr>
+    </thead>
+    <tbody>
+        <?php foreach ($grouped_patients as $pid => $group):
+            $latest = $group['latest'];
+            $session_count = (int) $group['session_count'];
+            $patient_name = $group['patient_name'];
+            $initials = ace_iii_get_initials($patient_name);
+
+            if ($group['has_pending']) {
+                $status_label = 'Pending';
+                $status_class = 'pending';
+            } elseif ($group['has_draft']) {
+                $status_label = 'Draft';
+                $status_class = 'draft';
+            } else {
+                $status_label = 'Success';
+                $status_class = 'success';
+            }
+
+            $can_manage = ($current_role === 1) || ($current_role === 2 && $pid === $current_user_id);
+            $clinician_name = trim((string) $latest['clinician_name']) ?: 'Waiting for scorer';
+        ?>
+            <tr>
+                <td class="text-center">
+                    <?php if ($can_manage): ?>
+                        <input type="checkbox" class="form-check-input js-main-row-check" value="<?php echo $pid; ?>" aria-label="Select <?php echo ace_iii_records_escape($patient_name); ?>">
+                    <?php endif; ?>
+                </td>
+                <td data-order="<?php echo ace_iii_records_escape($latest['assessment_date']); ?>" style="white-space:nowrap;">
+                    <?php echo ace_iii_records_escape(date('d M Y', strtotime($latest['assessment_date']))); ?>
+                </td>
+                <td>
+                    <div class="patient-identity">
+                        <span class="patient-avatar" aria-hidden="true"><?php echo ace_iii_records_escape($initials); ?></span>
+                        <span class="ace-patient-name"><?php echo ace_iii_records_escape($patient_name); ?></span>
+                    </div>
+                </td>
+                <td data-order="<?php echo $session_count; ?>">
+                    <button type="button"
+                            class="sessions-modal-btn js-open-sessions"
+                            data-patient-id="<?php echo $pid; ?>"
+                            data-patient-name="<?php echo ace_iii_records_escape($patient_name); ?>">
+                        <i class="fa-solid fa-layer-group fa-xs" aria-hidden="true"></i>
+                        <span><?php echo $session_count; ?> Session<?php echo $session_count === 1 ? '' : 's'; ?></span>
+                    </button>
+                </td>
+                <td>
+                    <span class="ace-records-status <?php echo $status_class; ?>">
+                        <?php echo ace_iii_records_escape($status_label); ?>
+                    </span>
+                </td>
+                <td style="white-space:nowrap;">
+                    <?php echo ace_iii_records_escape($clinician_name); ?>
+                </td>
+                <td>
+                    <div class="d-flex align-items-center gap-2">
+                        <a class="ace-icon-btn ace-chart-btn text-decoration-none"
+                           href="assessment-session-report.php?type=ace&patient_id=<?php echo $pid; ?>"
+                           title="Session Progress Report (Pie Chart)"
+                           aria-label="Session Progress Report">
+                            <i class="fa-solid fa-chart-pie"></i>
+                        </a>
+                        <?php if ($can_manage): ?>
+                            <button type="button"
+                                    class="ace-icon-btn ace-delete-btn js-open-delete"
+                                    data-id="<?php echo $pid; ?>"
+                                    data-field="patient_id"
+                                    data-submit="delete_patient_assessments"
+                                    data-msg="Delete all <?php echo $session_count; ?> ACE-III session<?php echo $session_count === 1 ? '' : 's'; ?> for <?php echo ace_iii_records_escape($patient_name); ?>?"
+                                    title="Delete All Sessions"
+                                    aria-label="Delete All Sessions">
+                                <i class="bi bi-trash" aria-hidden="true"></i>
+                            </button>
+                        <?php endif; ?>
+                    </div>
+                </td>
+            </tr>
+        <?php endforeach; ?>
+    </tbody>
+</table>
+
+                </div>
+            <?php endif; ?>
+        </section>
+    </div>
 </div>
 
 <script>
-    document.addEventListener('DOMContentLoaded', function() {
-        // 1. Top-Right Toast Auto-Hide
-        document.querySelectorAll('.ace-toast-popup').forEach(function(toast) {
-            var dismiss = function() {
-                toast.classList.add('is-hiding');
-                setTimeout(function() {
-                    toast.remove();
-                }, 260);
-            };
-
-            var closeBtn = toast.querySelector('.ace-toast-close');
-            if (closeBtn) {
-                closeBtn.addEventListener('click', dismiss);
-            }
-
-            setTimeout(dismiss, 4000);
-        });
-
-        // 2. Checkbox Select All & Bulk Delete
-        var selectAll = document.getElementById('aceSelectAll');
-        var bulkForm = document.getElementById('aceBulkDeleteForm');
-        var bulkBtn = document.getElementById('aceBulkDeleteBtn');
-        var countEl = document.getElementById('aceSelectedCount');
-        var idsContainer = document.getElementById('aceBulkIdsContainer');
-
-        function getRowCheckboxes() {
-            return Array.prototype.slice.call(document.querySelectorAll('.ace-record-checkbox'));
-        }
-
-        function updateBulkState() {
-            var boxes = getRowCheckboxes();
-            var checked = boxes.filter(function(cb) { return cb.checked; });
-
-            if (countEl) {
-                countEl.textContent = String(checked.length);
-            }
-            if (bulkBtn) {
-                if (checked.length > 0) {
-                    bulkBtn.classList.remove('is-hidden');
-                } else {
-                    bulkBtn.classList.add('is-hidden');
-                }
-            }
-            if (selectAll) {
-                selectAll.checked = boxes.length > 0 && checked.length === boxes.length;
-                selectAll.indeterminate = checked.length > 0 && checked.length < boxes.length;
-            }
-        }
-
-        if (selectAll) {
-            selectAll.addEventListener('change', function() {
-                var isChecked = selectAll.checked;
-                getRowCheckboxes().forEach(function(cb) {
-                    cb.checked = isChecked;
-                });
-                updateBulkState();
-            });
-        }
-
-        document.addEventListener('change', function(event) {
-            if (event.target && event.target.classList.contains('ace-record-checkbox')) {
-                updateBulkState();
-            }
-        });
-
-        if (bulkForm) {
-            bulkForm.addEventListener('submit', function(event) {
-                var checked = getRowCheckboxes().filter(function(cb) { return cb.checked; });
-                if (checked.length === 0) {
-                    event.preventDefault();
-                    return;
-                }
-
-                var msg = 'Are you sure you want to delete ' + checked.length + ' selected ACE-III assessment' + (checked.length > 1 ? 's' : '') + '? This action cannot be undone.';
-                if (!window.confirm(msg)) {
-                    event.preventDefault();
-                    return;
-                }
-
-                idsContainer.innerHTML = '';
-                checked.forEach(function(cb) {
-                    var hidden = document.createElement('input');
-                    hidden.type = 'hidden';
-                    hidden.name = 'bulk_delete_ids[]';
-                    hidden.value = cb.value;
-                    idsContainer.appendChild(hidden);
-                });
-            });
-        }
-
-        updateBulkState();
+$(function () {
+    // Top-Right Toast Auto-Hide
+    $('.ace-toast-popup').each(function () {
+        var $toast = $(this);
+        var dismiss = function () {
+            $toast.addClass('is-hiding');
+            setTimeout(function () { $toast.remove(); }, 260);
+        };
+        $toast.find('.ace-toast-close').on('click', dismiss);
+        setTimeout(dismiss, 4000);
     });
+});
+
+// Configure Common AJAX jQuery Sessions Modal for ACE-III
+window.SESSIONS_MODAL = {
+    type: 'ace',
+    title: 'ACE-III',
+    ajaxUrl: 'ace-iii-assessment-records.php',
+    csrf: <?php echo json_encode($_SESSION['ace_iii_records_csrf']); ?>,
+    deleteField: 'delete_record_id',
+    deleteSubmit: '',
+    bulkMainField: 'patient_ids[]',
+    bulkMainSubmit: 'bulk_delete_patients',
+    bulkSessionField: 'session_ids[]',
+    bulkSessionSubmit: 'bulk_delete_sessions',
+    reportUrl: 'ace-iii-assessment-score.php?id=',
+    editUrl: 'ace-iii-assessments.php?edit_id=',
+    columns: [
+        { key: 'session',        label: 'Session' },
+        { key: 'date',           label: 'Date' },
+        { key: 'attn',           label: 'Attn /18' },
+        { key: 'mem',            label: 'Mem /26' },
+        { key: 'flu',            label: 'Flu /14' },
+        { key: 'lang',           label: 'Lang /26' },
+        { key: 'visuo',          label: 'Visuo /16' },
+        { key: 'total',          label: 'Total /100' },
+        { key: 'interpretation', label: 'Interpretation' },
+        { key: 'status',         label: 'Status' },
+        { key: 'clinician',      label: 'Clinician' }
+    ]
+};
 </script>
-<?php require 'layout/footer.php'; ?>
+
+<?php
+require 'partials/sessions-modal.php';
+require 'layout/footer.php';
+ob_end_flush();
+?>
