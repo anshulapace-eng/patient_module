@@ -65,7 +65,10 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                     header("Location: dashboard.php");
                 } elseif ($_SESSION['role'] == 2) {
                     header("Location: public-assessment-form.php");
+                } elseif ((int) $_SESSION['role'] === 3) {
+                    header("Location: assign-assessments.php");
                 } else {
+                    unset($_SESSION['user_id'], $_SESSION['name'], $_SESSION['role'], $_SESSION['current_patient_id'], $_SESSION['user_login'], $_SESSION['user_token']);
                     header("Location: login.php");
                 }
 

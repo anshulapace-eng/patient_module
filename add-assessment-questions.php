@@ -1,13 +1,10 @@
 <?php
 if (session_status() === PHP_SESSION_NONE) session_start();
 ob_start();
+require_once __DIR__ . '/includes/auth-middleware.php';
+app_require_roles([1, 3]);
 require 'config.php';
 require_once 'includes/toast-helper.php';
-
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
-    header('Location: login.php');
-    exit;
-}
 
 // =========================================================================
 // 1. DOWNLOAD SAMPLE CSV
@@ -444,6 +441,7 @@ if ($error_msg !== '') {
 
 <!-- Summernote Lite JS -->
 <script src="https://cdn.jsdelivr.net/npm/summernote@0.8.20/dist/summernote-lite.min.js"></script>
+<script>window.QB_CAN_REMOVE_ITEMS = <?php echo app_can_delete_assessment_records() ? 'true' : 'false'; ?>;</script>
 <script src="assets/js/add-assessment-questions.js"></script>
 
 <?php ob_end_flush(); ?>

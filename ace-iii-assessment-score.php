@@ -2,18 +2,13 @@
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
-
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 2, 3]);
 require 'config.php';
 require 'ace-iii-assessment-schema.php';
 require 'assessment-demographics.php';
 
-$current_role = (int) ($_SESSION['role'] ?? 0);
 $current_user_id = (int) ($_SESSION['user_id'] ?? 0);
-
-if (!isset($_SESSION['user_login']) || !in_array($current_role, [1, 2], true)) {
-    header('Location: login.php');
-    exit;
-}
 
 function ace_iii_report_escape($value)
 {
@@ -61,7 +56,7 @@ if ($assessment_id === false || $assessment_id < 1) {
     $load_error = 'Assessment records are unavailable. Please try again later.';
 } else {
     $stmt = $conn->prepare(
-        "SELECT a.id, a.patient_id, a.session_number, a.assessment_date, a.total_score,
+        "SELECT a.id, a.patient_id, a.clinician_id, a.session_number, a.assessment_date, a.total_score,
                 a.attention_score, a.memory_score, a.fluency_score, a.language_score,
                 a.visuospatial_score, a.patient_details, a.response_data, a.clinical_notes,
                 a.status, a.demographic_data,

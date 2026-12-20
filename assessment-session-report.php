@@ -2,17 +2,13 @@
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
-
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 2, 3]);
+$current_user_id = (int) ($_SESSION['user_id'] ?? 0);
 require 'config.php';
 require_once 'assessment-session.php';
 if (file_exists('assessment-demographics.php')) {
     require_once 'assessment-demographics.php';
-}
-
-$current_role = (int) ($_SESSION['role'] ?? 0);
-if (!isset($_SESSION['user_login']) || !in_array($current_role, [1, 2], true)) {
-    header('Location: login.php');
-    exit;
 }
 
 function session_rep_escape($value)
@@ -137,13 +133,14 @@ if (!$cfg) {
 
     if (($cfg['source'] ?? 'dedicated') === 'responses') {
         $target_assessment_id = (int) $cfg['assessment_id'];
+        $assignment_filter = '';
         $stmt = $conn->prepare(
             "SELECT ar.*,
                     COALESCE(NULLIF(ar.assessment_date, '0000-00-00'), DATE(aa.assigned_date)) AS assessment_date,
                     TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(NULLIF(u.last_name, '.'), ''))) AS patient_name,
                     '' AS clinician_name
              FROM assessment_responses ar
-             INNER JOIN assigned_assessments aa ON aa.id = ar.assignment_id AND aa.assessment_id = ?
+             INNER JOIN assigned_assessments aa ON aa.id = ar.assignment_id AND aa.assessment_id = ?{$assignment_filter}
              INNER JOIN users u ON u.id = ar.patient_id
                  AND u.role_id = 2
                  AND u.patient_id = " . PATIENT_SCOPE_ID . "
@@ -154,6 +151,7 @@ if (!$cfg) {
             $stmt->bind_param('ii', $target_assessment_id, $patient_id);
         }
     } else {
+        $clinician_filter = '';
         $stmt = $conn->prepare(
             "SELECT p.*,
                     TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(NULLIF(u.last_name, '.'), ''))) AS patient_name,
@@ -163,7 +161,7 @@ if (!$cfg) {
                  AND u.role_id = 2
                  AND u.patient_id = " . PATIENT_SCOPE_ID . "
              LEFT JOIN users c ON c.id = p.clinician_id
-             WHERE p.patient_id = ?
+             WHERE p.patient_id = ?{$clinician_filter}
              ORDER BY COALESCE(NULLIF(p.session_number, 0), 999999) ASC, p.assessment_date ASC, p.id ASC"
         );
         if ($stmt) {

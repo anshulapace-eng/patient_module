@@ -24,6 +24,8 @@ if ($is_token_mode) {
     assessment_token_prevent_caching();
 }
 
+require_once __DIR__ . '/includes/auth-middleware.php';
+
 // URL patient_id & LMS lock detection
 $url_patient_raw = $is_token_mode
     ? $token_assignment['patient_id']
@@ -32,16 +34,17 @@ $url_patient_id = filter_var($url_patient_raw, FILTER_VALIDATE_INT);
 $url_patient_id = ($url_patient_id === false || $url_patient_id < 1) ? 0 : (int) $url_patient_id;
 $is_patient_locked = $url_patient_id > 0 || $is_token_mode;
 
-$session_role = (int) ($_SESSION['role'] ?? 0);
-$is_patient_view = ($session_role === 2 || $is_token_mode);
-$is_authorized = $is_token_mode || (isset($_SESSION['user_login']) && (
-    $session_role === 1 ||
-    ($is_patient_locked && $session_role === 2)
-));
+$session_role = app_current_role_id();
 
-if (!$is_authorized) {
-    header('Location: login.php');
-    exit;
+// Security: Logged-in Patient (Role 2) can only submit for themselves
+if (!$is_token_mode && $session_role === 2) {
+    $url_patient_id = (int) ($_SESSION['user_id'] ?? 0);
+    $is_patient_locked = true;
+}
+
+$is_patient_view = ($session_role === 2 || $is_token_mode);
+if (!$is_token_mode) {
+    app_require_roles($is_patient_locked ? [1, 2, 3] : [1, 3]);
 }
 
 $page_title = 'BPRS Assessment - Vimhans Academic';
@@ -76,6 +79,7 @@ $rating_scale = [
     7 => 'Extremely Severe',
 ];
 $patients = [];
+$locked_patient_name = 'Patient';
 $success_msg = '';
 $redirect_url = '';
 $error_msg = '';
@@ -157,16 +161,37 @@ if ($schema_ready) {
     if (!$schema_ready) {
         $error_msg = 'The session number could not be prepared. Please contact the system administrator.';
     }
-    $patient_result = $conn->query(
-        "SELECT id, first_name, last_name, email FROM users WHERE role_id = 2 AND patient_id = " . PATIENT_SCOPE_ID . " ORDER BY first_name, last_name"
-    );
-    if ($patient_result) {
-        while ($patient = $patient_result->fetch_assoc()) {
-            $patients[] = $patient;
+
+    if ($is_patient_locked) {
+        // Privacy: Fetch only the single locked patient's name
+        if ($form_patient_id > 0) {
+            $lp_stmt = $conn->prepare(
+                "SELECT first_name, last_name, email FROM users WHERE id = ? AND role_id = 2 AND patient_id = " . PATIENT_SCOPE_ID . " LIMIT 1"
+            );
+            if ($lp_stmt) {
+                $lp_stmt->bind_param('i', $form_patient_id);
+                if ($lp_stmt->execute()) {
+                    $lp_row = $lp_stmt->get_result()->fetch_assoc();
+                    if ($lp_row) {
+                        $full = trim(($lp_row['first_name'] ?? '') . ' ' . (($lp_row['last_name'] ?? '.') === '.' ? '' : ($lp_row['last_name'] ?? '')));
+                        $locked_patient_name = $full !== '' ? $full : ($lp_row['email'] ?? 'Patient');
+                    }
+                }
+                $lp_stmt->close();
+            }
         }
     } else {
-        error_log('BPRS patient list query failed: ' . $conn->error);
-        $error_msg = 'The patient list could not be loaded. Please contact the system administrator.';
+        $patient_result = $conn->query(
+            "SELECT id, first_name, last_name, email FROM users WHERE role_id = 2 AND patient_id = " . PATIENT_SCOPE_ID . " ORDER BY first_name, last_name"
+        );
+        if ($patient_result) {
+            while ($patient = $patient_result->fetch_assoc()) {
+                $patients[] = $patient;
+            }
+        } else {
+            error_log('BPRS patient list query failed: ' . $conn->error);
+            $error_msg = 'The patient list could not be loaded. Please contact the system administrator.';
+        }
     }
 
     $bprs_extra_columns = [
@@ -183,10 +208,11 @@ if ($schema_ready) {
         }
     }
 }
+
 $session_number_preview = $schema_ready
     ? assessment_session_next_number($conn, 'bprs_assessments', $form_patient_id)
     : false;
-$session_numbers_by_patient = $schema_ready
+$session_numbers_by_patient = ($schema_ready && !$is_patient_locked)
     ? assessment_session_next_numbers($conn, 'bprs_assessments')
     : [];
 if (($session_number_preview === false || $session_numbers_by_patient === false) && $schema_ready) {
@@ -271,7 +297,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_bprs']) && $sc
             $demographics['date'] = $demographics['date'] ?: $form_date;
             $demographics['filled_by'] = $demographics['filled_by'] ?: $clinician_name;
             $score_data = json_encode($scores);
-            $clinician_id = (int) ($_SESSION['user_id'] ?? 0);
+            $clinician_id = ($is_token_mode || $session_role === 2) ? 0 : (int) ($_SESSION['user_id'] ?? 0);
             $demographic_json = $is_patient_locked ? null : json_encode($demographics, JSON_UNESCAPED_UNICODE);
             $assignment_id_db = $assignment_id > 0 ? $assignment_id : null;
             $lms_course_id_db = $lms_course_id > 0 ? $lms_course_id : null;
@@ -468,26 +494,34 @@ if ($error_msg !== '') {
                 <div class="row g-3">
                     <div class="col-md-4">
                         <label class="form-label" for="patient_id">Client name <span class="text-danger">*</span></label>
-                        <select id="patient_id" <?php echo $is_patient_locked ? 'disabled title="Patient is locked from link"' : 'name="patient_id"'; ?> class="form-select<?php echo $is_patient_locked ? ' is-locked-field' : ''; ?>" data-placeholder="-- Search & Select Patient --" required>
-                            <option value="">Select a patient</option>
-                            <?php foreach ($patients as $patient): ?>
-                                <?php $patient_name = trim(($patient['first_name'] ?? '') . ' ' . ($patient['last_name'] ?? '')) ?: ($patient['email'] ?? 'Patient'); ?>
-                                <option value="<?php echo (int) $patient['id']; ?>" <?php echo $form_patient_id === (int) $patient['id'] ? 'selected' : ''; ?>><?php echo bprs_escape($patient_name); ?></option>
-                            <?php endforeach; ?>
-                        </select>
+                        <?php if ($is_patient_locked): ?>
+                            <div class="form-control bg-light is-locked-field"><?php echo bprs_escape($locked_patient_name); ?></div>
+                        <?php else: ?>
+                            <select id="patient_id" name="patient_id" class="form-select" data-placeholder="-- Search & Select Patient --" required>
+                                <option value="">Select a patient</option>
+                                <?php foreach ($patients as $patient): ?>
+                                    <?php $patient_name = trim(($patient['first_name'] ?? '') . ' ' . ($patient['last_name'] ?? '')) ?: ($patient['email'] ?? 'Patient'); ?>
+                                    <option value="<?php echo (int) $patient['id']; ?>" <?php echo $form_patient_id === (int) $patient['id'] ? 'selected' : ''; ?>><?php echo bprs_escape($patient_name); ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        <?php endif; ?>
                     </div>
                     <div class="col-md-4">
                         <label class="form-label" for="assessment_date">Date <span class="text-danger">*</span></label>
                         <input type="date" id="assessment_date" <?php echo $is_patient_locked ? 'disabled' : 'name="assessment_date"'; ?> class="form-control<?php echo $is_patient_locked ? ' is-locked-field' : ''; ?>" value="<?php echo bprs_escape($form_date); ?>" required>
                     </div>
+                    <?php if (!$is_patient_view): ?>
                     <div class="col-md-4">
                         <label class="form-label" for="clinician_name">Clinician</label>
-                        <input type="text" id="clinician_name" class="form-control bg-light<?php echo $is_patient_locked ? ' is-locked-field' : ''; ?>" value="<?php echo bprs_escape($clinician_name); ?>" readonly <?php echo $is_patient_locked ? 'disabled' : ''; ?>>
+                        <input type="text" id="clinician_name" class="form-control bg-light" value="<?php echo bprs_escape($clinician_name); ?>" readonly>
                     </div>
+                    <?php endif; ?>
                     <div class="col-md-4<?php echo $is_patient_locked ? ' session-lock-wrap is-locked-field' : ''; ?>">
                         <?php echo assessment_session_field($session_number_preview, 'bprs_session_number'); ?>
                     </div>
-                    <?php echo assessment_session_bind_patient_select('patient_id', 'bprs_session_number', $session_numbers_by_patient); ?>
+                    <?php if (!$is_patient_locked): ?>
+                        <?php echo assessment_session_bind_patient_select('patient_id', 'bprs_session_number', $session_numbers_by_patient); ?>
+                    <?php endif; ?>
                 </div>
 
                 <?php if (!$is_patient_locked): ?>
@@ -599,4 +633,5 @@ if ($is_patient_view):
 else:
     require 'layout/footer.php';
 endif;
+ob_end_flush();
 ?>

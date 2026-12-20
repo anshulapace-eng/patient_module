@@ -1,3 +1,10 @@
+<?php
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+$sessions_modal_can_delete = app_can_delete_assessment_records();
+?>
+
 <!-- Common Dynamic AJAX Sessions Modal Styles -->
 <style>
     /* Clearly Clickable Sessions Button (Main Table) */
@@ -45,10 +52,13 @@
         transform: translateY(0);
     }
 
-    /* Smart Compact Sessions Modal */
-    #commonSessionsModal .modal-dialog {
-        max-width: 860px;
-    }
+  /* Smart Compact Sessions Modal */
+#commonSessionsModal .modal-dialog {
+    max-width: 992px;
+    width: 95%;
+}
+
+
 
     #commonSessionsModal .modal-header {
         padding: 10px 16px;
@@ -138,9 +148,11 @@
                     <span>Session History</span>
                 </h6>
                 <div class="d-flex align-items-center gap-2 ms-auto">
-                    <button type="button" id="modalBulkDeleteBtn" class="btn btn-sm btn-danger d-none py-1 px-2" style="font-size:11.5px;">
-                        <i class="bi bi-trash me-1"></i> Delete (<span id="modalSelectedCount">0</span>)
-                    </button>
+                    <?php if ($sessions_modal_can_delete): ?>
+                        <button type="button" id="modalBulkDeleteBtn" class="btn btn-sm btn-danger d-none py-1 px-2" style="font-size:11.5px;">
+                            <i class="bi bi-trash me-1"></i> Delete (<span id="modalSelectedCount">0</span>)
+                        </button>
+                    <?php endif; ?>
                     <a href="#" id="commonProgressBtn" class="btn btn-sm btn-primary d-none py-1 px-2" style="background:#4338ca;border-color:#4338ca;font-size:11.5px;">
                         <i class="fa-solid fa-chart-pie me-1"></i> Progress Report
                     </a>
@@ -168,6 +180,7 @@
     </div>
 </div>
 
+<?php if ($sessions_modal_can_delete): ?>
 <!-- Common Yes / No Delete Confirmation Modal (Single + Bulk) -->
 <div class="modal fade" id="commonDeleteModal" tabindex="-1" aria-hidden="true" style="z-index: 1065;">
     <div class="modal-dialog modal-dialog-centered" style="max-width: 390px;">
@@ -188,13 +201,26 @@
         </div>
     </div>
 </div>
+<?php endif; ?>
 
 <script>
 $(function () {
     var sessionsDT = null;
+    var activeXhr = null;
     var currentPatientName = 'Patient';
+    var canDeleteSessions = <?php echo $sessions_modal_can_delete ? 'true' : 'false'; ?>;
+
+    function escapeAttr(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+    }
 
     function openDeletePopup(opts) {
+        if (!canDeleteSessions) return;
         var cfg = window.SESSIONS_MODAL || {};
         $('#commonDeleteMsg').text((opts.msg || 'Are you sure?') + ' This cannot be undone.');
         $('#commonDeleteCsrf').val(cfg.csrf || '');
@@ -221,6 +247,7 @@ $(function () {
        1. MAIN TABLE CHECKBOXES & BULK DELETE
        ===================================================== */
     function syncMainBulkUI() {
+        if (!canDeleteSessions) return;
         var $boxes = $('.js-main-row-check');
         var $checked = $boxes.filter(':checked');
         $('#mainSelectedCount').text($checked.length);
@@ -233,30 +260,33 @@ $(function () {
         }
     }
 
-    $(document).on('change', '.js-main-select-all', function () {
-        $('.js-main-row-check').prop('checked', $(this).is(':checked'));
-        syncMainBulkUI();
-    });
-
-    $(document).on('change', '.js-main-row-check', syncMainBulkUI);
-
-    $(document).on('click', '#mainBulkDeleteBtn', function () {
-        var cfg = window.SESSIONS_MODAL || {};
-        var ids = $('.js-main-row-check:checked').map(function () { return $(this).val(); }).get();
-        if (!ids.length) return;
-
-        openDeletePopup({
-            ids: ids,
-            field: cfg.bulkMainField || 'patient_ids[]',
-            submit: cfg.bulkMainSubmit || 'bulk_delete_patients',
-            msg: 'Delete all sessions for ' + ids.length + ' selected patient' + (ids.length === 1 ? '' : 's') + '?'
+    if (canDeleteSessions) {
+        $(document).on('change', '.js-main-select-all', function () {
+            $('.js-main-row-check').prop('checked', $(this).is(':checked'));
+            syncMainBulkUI();
         });
-    });
+
+        $(document).on('change', '.js-main-row-check', syncMainBulkUI);
+
+        $(document).on('click', '#mainBulkDeleteBtn', function () {
+            var cfg = window.SESSIONS_MODAL || {};
+            var ids = $('.js-main-row-check:checked').map(function () { return $(this).val(); }).get();
+            if (!ids.length) return;
+
+            openDeletePopup({
+                ids: ids,
+                field: cfg.bulkMainField || 'patient_ids[]',
+                submit: cfg.bulkMainSubmit || 'bulk_delete_patients',
+                msg: 'Delete all sessions for ' + ids.length + ' selected patient' + (ids.length === 1 ? '' : 's') + '?'
+            });
+        });
+    }
 
     /* =====================================================
        2. MODAL TABLE CHECKBOXES & BULK DELETE
        ===================================================== */
     function syncModalBulkUI() {
+        if (!canDeleteSessions) return;
         var $boxes = $('#commonSessionsTbody .js-modal-row-check');
         var $checked = $boxes.filter(':checked');
         $('#modalSelectedCount').text($checked.length);
@@ -269,25 +299,27 @@ $(function () {
         }
     }
 
-    $(document).on('change', '#modalSelectAll', function () {
-        $('#commonSessionsTbody .js-modal-row-check').prop('checked', $(this).is(':checked'));
-        syncModalBulkUI();
-    });
-
-    $(document).on('change', '#commonSessionsTbody .js-modal-row-check', syncModalBulkUI);
-
-    $(document).on('click', '#modalBulkDeleteBtn', function () {
-        var cfg = window.SESSIONS_MODAL || {};
-        var ids = $('#commonSessionsTbody .js-modal-row-check:checked').map(function () { return $(this).val(); }).get();
-        if (!ids.length) return;
-
-        openDeletePopup({
-            ids: ids,
-            field: cfg.bulkSessionField || 'session_ids[]',
-            submit: cfg.bulkSessionSubmit || 'bulk_delete_sessions',
-            msg: 'Delete ' + ids.length + ' selected session' + (ids.length === 1 ? '' : 's') + ' for ' + currentPatientName + '?'
+    if (canDeleteSessions) {
+        $(document).on('change', '#modalSelectAll', function () {
+            $('#commonSessionsTbody .js-modal-row-check').prop('checked', $(this).is(':checked'));
+            syncModalBulkUI();
         });
-    });
+
+        $(document).on('change', '#commonSessionsTbody .js-modal-row-check', syncModalBulkUI);
+
+        $(document).on('click', '#modalBulkDeleteBtn', function () {
+            var cfg = window.SESSIONS_MODAL || {};
+            var ids = $('#commonSessionsTbody .js-modal-row-check:checked').map(function () { return $(this).val(); }).get();
+            if (!ids.length) return;
+
+            openDeletePopup({
+                ids: ids,
+                field: cfg.bulkSessionField || 'session_ids[]',
+                submit: cfg.bulkSessionSubmit || 'bulk_delete_sessions',
+                msg: 'Delete ' + ids.length + ' selected session' + (ids.length === 1 ? '' : 's') + ' for ' + currentPatientName + '?'
+            });
+        });
+    }
 
     /* =====================================================
        3. AJAX LOAD SESSIONS MODAL ON CLICK
@@ -298,6 +330,11 @@ $(function () {
         currentPatientName = $(this).data('patient-name') || 'Patient';
         var cols = cfg.columns || [];
 
+        // Abort any in-flight request to prevent race conditions
+        if (activeXhr && activeXhr.readyState !== 4) {
+            activeXhr.abort();
+        }
+
         $('#commonSessionsTitle span').text((cfg.title || 'Assessment') + ' Sessions — ' + currentPatientName);
         $('#modalBulkDeleteBtn').addClass('d-none');
         $('#commonSessionsError').addClass('d-none').text('');
@@ -305,7 +342,7 @@ $(function () {
         // Dynamic Progress Report URL (uses progressUrl or auto-builds from cfg.type)
         var progressHref = '';
         if (cfg.progressUrl) {
-            progressHref = cfg.progressUrl + pid;
+            progressHref = cfg.progressUrl + encodeURIComponent(pid);
         } else if (cfg.type) {
             progressHref = 'assessment-session-report.php?type=' + encodeURIComponent(cfg.type) + '&patient_id=' + encodeURIComponent(pid);
         }
@@ -316,7 +353,8 @@ $(function () {
             $('#commonProgressBtn').addClass('d-none');
         }
 
-        // Destroy old DataTable
+        // Destroy old DataTable & clear namespaced listener
+        $('#commonSessionsTable').off('draw.dt.sessionsModal');
         if ($.fn.DataTable && $.fn.DataTable.isDataTable('#commonSessionsTable')) {
             $('#commonSessionsTable').DataTable().destroy();
             sessionsDT = null;
@@ -329,24 +367,28 @@ $(function () {
         bootstrap.Modal.getOrCreateInstance($('#commonSessionsModal')[0]).show();
 
         // AJAX GET Request
-        $.getJSON(cfg.ajaxUrl || window.location.pathname, { ajax_sessions: 1, patient_id: pid })
+        activeXhr = $.getJSON(cfg.ajaxUrl || window.location.pathname, { ajax_sessions: 1, patient_id: pid })
             .done(function (res) {
                 var rows = (res && $.isArray(res.rows)) ? res.rows : [];
                 $('#commonSessionsTitle span').text((cfg.title || 'Assessment') + ' Sessions — ' + currentPatientName + ' (' + rows.length + ')');
 
-                // Build <thead> with Select-All Checkbox first
-                var theadHtml = '<tr><th class="no-sort text-center" style="width:30px;"><input type="checkbox" id="modalSelectAll" class="form-check-input m-0"></th>';
+                // Add bulk-selection controls only for roles allowed to delete
+                var theadHtml = '<tr>';
+                if (canDeleteSessions) {
+                    theadHtml += '<th class="no-sort text-center" style="width:30px;"><input type="checkbox" id="modalSelectAll" class="form-check-input m-0" aria-label="Select all sessions"></th>';
+                }
                 $.each(cols, function (_, col) {
-                    theadHtml += '<th>' + col.label + '</th>';
+                    theadHtml += '<th>' + escapeAttr(col.label) + '</th>';
                 });
                 theadHtml += '<th class="no-sort">Actions</th></tr>';
                 $('#commonSessionsThead').html(theadHtml);
 
-                // Build <tbody> with Row Checkbox first
                 var tbodyHtml = '';
                 $.each(rows, function (idx, row) {
                     tbodyHtml += '<tr>';
-                    tbodyHtml += '<td class="text-center"><input type="checkbox" class="form-check-input js-modal-row-check m-0" value="' + row.id + '"></td>';
+                    if (canDeleteSessions) {
+                        tbodyHtml += '<td class="text-center"><input type="checkbox" class="form-check-input js-modal-row-check m-0" value="' + escapeAttr(row.id) + '" aria-label="Select session"></td>';
+                    }
 
                     $.each(cols, function (_, col) {
                         var val = row[col.key] !== undefined ? row[col.key] : '—';
@@ -357,17 +399,18 @@ $(function () {
 
                     var actions = '<div class="d-flex align-items-center gap-1">';
                     if (cfg.reportUrl && row.can_report !== false) {
-                        actions += '<a href="' + cfg.reportUrl + row.id + '" class="btn btn-outline-success modal-act-btn" title="View Report"><i class="fa-solid fa-file-waveform"></i></a>';
+                        actions += '<a href="' + escapeAttr(cfg.reportUrl + row.id) + '" class="btn btn-outline-success modal-act-btn" title="View Report"><i class="fa-solid fa-file-waveform"></i></a>';
                     }
                     if (cfg.editUrl && row.can_edit !== false) {
-                        actions += '<a href="' + cfg.editUrl + row.id + '" class="btn btn-outline-secondary modal-act-btn" title="Edit"><i class="bi bi-pencil-square"></i></a>';
+                        actions += '<a href="' + escapeAttr(cfg.editUrl + row.id) + '" class="btn btn-outline-secondary modal-act-btn" title="Edit"><i class="bi bi-pencil-square"></i></a>';
                     }
-                    if (row.can_delete !== false) {
+                    if (canDeleteSessions && row.can_delete !== false) {
+                        var delMsg = 'Delete ' + (row.session_text || 'this session') + ' for ' + currentPatientName + '?';
                         actions += '<button type="button" class="btn btn-outline-danger modal-act-btn js-open-delete"'
-                            + ' data-id="' + row.id + '"'
-                            + ' data-field="' + (cfg.deleteField || 'assessment_id') + '"'
-                            + ' data-submit="' + (cfg.deleteSubmit || '') + '"'
-                            + ' data-msg="Delete ' + (row.session_text || 'this session') + ' for ' + currentPatientName + '?"'
+                            + ' data-id="' + escapeAttr(row.id) + '"'
+                            + ' data-field="' + escapeAttr(cfg.deleteField || 'assessment_id') + '"'
+                            + ' data-submit="' + escapeAttr(cfg.deleteSubmit || '') + '"'
+                            + ' data-msg="' + escapeAttr(delMsg) + '"'
                             + ' title="Delete"><i class="bi bi-trash"></i></button>';
                     }
                     actions += '</div>';
@@ -379,22 +422,25 @@ $(function () {
                 $('#commonSessionsLoader').addClass('d-none');
                 $('#commonSessionsTableWrap').removeClass('d-none');
 
-                // Init DataTable (disable sorting on first checkbox col & last actions col)
+                // Init DataTable (disable sorting on checkbox col only if present, plus last actions col)
                 if ($.fn.DataTable) {
                     sessionsDT = $('#commonSessionsTable').DataTable({
-                        pageLength: 5,
-                        lengthMenu: [5, 10, 25, 50],
+                        pageLength: 10,
+                        lengthMenu: [10, 25, 50, 100],
                         order: [],
-                        columnDefs: [{ orderable: false, targets: [0, -1] }],
+                        columnDefs: [{ orderable: false, targets: canDeleteSessions ? [0, -1] : [-1] }],
                         language: {
                             emptyTable: 'No sessions found.',
                             search: 'Search:'
                         }
                     });
-                    $('#commonSessionsTable').on('draw.dt', syncModalBulkUI);
+                    if (canDeleteSessions) {
+                        $('#commonSessionsTable').off('draw.dt.sessionsModal').on('draw.dt.sessionsModal', syncModalBulkUI);
+                    }
                 }
             })
-            .fail(function () {
+            .fail(function (jqXHR, textStatus) {
+                if (textStatus === 'abort') return;
                 $('#commonSessionsLoader').addClass('d-none');
                 $('#commonSessionsError').text('Failed to load sessions. Please try again.').removeClass('d-none');
             });
@@ -408,6 +454,7 @@ $(function () {
        4. SINGLE / PATIENT DELETE BUTTON CLICK
        ===================================================== */
     $(document).on('click', '.js-open-delete', function () {
+        if (!canDeleteSessions) return;
         var cfg = window.SESSIONS_MODAL || {};
         var $btn = $(this);
 

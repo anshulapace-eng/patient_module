@@ -3,7 +3,8 @@ $(document).ready(function () {
     let allExpanded   = false;
     let baseSortOrder = 0;
     let pendingReset  = null;
-    const resetModal  = new bootstrap.Modal(document.getElementById('resetConfirmModal'));
+    const resetModalEl = document.getElementById('resetConfirmModal');
+    const resetModal   = resetModalEl ? new bootstrap.Modal(resetModalEl) : null;
 
     function showToast(msg) {
         $('#qbToastMsg').text(msg);
@@ -16,8 +17,10 @@ $(document).ready(function () {
         return $('<div>').text(str || '').html();
     }
 
+    // Safe HTML-to-text conversion without executing inline scripts/handlers
     function stripHtml(html) {
-        return $('<div>').html(html || '').text().replace(/\s+/g, ' ').trim();
+        const doc = new DOMParser().parseFromString(html || '', 'text/html');
+        return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
     }
 
     // Initialize Summernote on a Question Card
@@ -51,6 +54,9 @@ $(document).ready(function () {
     }
 
     function buildOptionRow(text = '', score = 0) {
+        const removeOptionButton = window.QB_CAN_REMOVE_ITEMS
+            ? '<button type="button" class="qb-icon-btn danger btn-del-opt" title="Remove Option"><i class="bi bi-x-lg"></i></button>'
+            : '';
         return `
             <div class="qb-opt-row">
                 <span class="qb-radio-dot"></span>
@@ -58,13 +64,16 @@ $(document).ready(function () {
                     <input type="text" class="form-control form-control-sm opt-text" value="${escapeHtml(text)}" placeholder="Option text">
                     <div class="field-error">This field is required</div>
                 </div>
-                <input type="number" class="form-control form-control-sm qb-score-input opt-score" value="${score}" title="Score" placeholder="Score">
-                <button type="button" class="qb-icon-btn danger btn-del-opt" title="Remove Option"><i class="bi bi-x-lg"></i></button>
+                <input type="number" class="form-control form-control-sm qb-score-input opt-score" value="${escapeHtml(String(score ?? 0))}" title="Score" placeholder="Score">
+                ${removeOptionButton}
             </div>
         `;
     }
 
     function buildQuestionCard(qHtml = '', options = null) {
+        const removeQuestionButton = window.QB_CAN_REMOVE_ITEMS
+            ? '<button type="button" class="qb-icon-btn danger btn-remove-q" title="Delete Question"><i class="bi bi-trash"></i></button>'
+            : '';
         const opts = options && options.length ? options : [
             { text: '', score: 0 }, { text: '', score: 1 }, { text: '', score: 2 }, { text: '', score: 3 }
         ];
@@ -83,7 +92,7 @@ $(document).ready(function () {
                         <button type="button" class="qb-icon-btn btn-move-down" title="Move Down"><i class="bi bi-arrow-down"></i></button>
                         <button type="button" class="qb-icon-btn btn-duplicate" title="Duplicate Question"><i class="bi bi-copy"></i></button>
                         <button type="button" class="qb-icon-btn warn btn-reset-q" title="Reset This Question"><i class="bi bi-arrow-counterclockwise"></i></button>
-                        <button type="button" class="qb-icon-btn danger btn-remove-q" title="Delete Question"><i class="bi bi-trash"></i></button>
+                        ${removeQuestionButton}
                         <i class="bi bi-chevron-down qb-chevron ms-1"></i>
                     </div>
                 </div>
@@ -143,14 +152,24 @@ $(document).ready(function () {
         $targetCard.removeClass('is-collapsed').addClass('is-active');
     }
 
-    function reindexAll() {
+    function reindexAll(forceOrderReset = false) {
         const $cards = $('#questionsWrapper .qb-card');
         $cards.each(function (qIdx) {
             const $c = $(this);
             const displayOrder = baseSortOrder + qIdx + 1;
+            const $orderInput = $c.find('.q-order');
+
             $c.find('.qb-num').text('Q#' + displayOrder);
             $c.find('.q-text').attr('name', `questions[${qIdx}][text]`);
-            $c.find('.q-order').attr('name', `questions[${qIdx}][sort_order]`).val(displayOrder);
+            $orderInput.attr('name', `questions[${qIdx}][sort_order]`);
+
+            if (forceOrderReset || !$orderInput.data('manual-order')) {
+                $orderInput.val(displayOrder);
+                if (forceOrderReset) {
+                    $orderInput.data('manual-order', false);
+                }
+            }
+
             $c.find('.btn-remove-q').toggle($cards.length > 1);
             $c.find('.btn-move-up').prop('disabled', qIdx === 0);
             $c.find('.btn-move-down').prop('disabled', qIdx === $cards.length - 1);
@@ -169,6 +188,11 @@ $(document).ready(function () {
         $('#qCountBadge').text($cards.length + ($cards.length === 1 ? ' Question' : ' Questions'));
     }
 
+    // Track manual order edits so reindexAll() doesn't overwrite them
+    $(document).on('input', '.q-order', function () {
+        $(this).data('manual-order', $.trim($(this).val()) !== '');
+    });
+
     // Smart Assessment Change Handler
     function handleAssessmentChange() {
         const $selected = $('#mainAssessmentSelect option:selected');
@@ -177,7 +201,7 @@ $(document).ready(function () {
         if (!asmtId) {
             baseSortOrder = 0;
             $('#existingAsmtBanner, #freshAsmtBanner').hide();
-            reindexAll();
+            reindexAll(true);
             return;
         }
 
@@ -196,7 +220,7 @@ $(document).ready(function () {
             $('#freshAsmtBanner').fadeIn(150);
         }
 
-        reindexAll();
+        reindexAll(true);
     }
 
     $('#mainAssessmentSelect').on('change', handleAssessmentChange);
@@ -205,7 +229,7 @@ $(document).ready(function () {
     const $firstCard = buildQuestionCard();
     $('#questionsWrapper').append($firstCard);
     initSummernote($firstCard);
-    reindexAll();
+    reindexAll(true);
 
     // Toggle collapse/expand on header click
     $(document).on('click', '.qb-card-top', function (e) {
@@ -268,13 +292,13 @@ $(document).ready(function () {
         $copy.find('.q-text').summernote('focus');
     });
 
-    // Move Up / Down
+    // Move Up / Down (recalculates order cleanly)
     $(document).on('click', '.btn-move-up', function (e) {
         e.stopPropagation();
         const $c = $(this).closest('.qb-card');
         if ($c.prev('.qb-card').length) {
             $c.prev('.qb-card').before($c);
-            reindexAll();
+            reindexAll(true);
         }
     });
     $(document).on('click', '.btn-move-down', function (e) {
@@ -282,13 +306,14 @@ $(document).ready(function () {
         const $c = $(this).closest('.qb-card');
         if ($c.next('.qb-card').length) {
             $c.next('.qb-card').after($c);
-            reindexAll();
+            reindexAll(true);
         }
     });
 
-    // Delete Question
+    // Delete Question (keep at least 1 card)
     $(document).on('click', '.btn-remove-q', function (e) {
         e.stopPropagation();
+        if ($('#questionsWrapper .qb-card').length <= 1) return;
         const $card = $(this).closest('.qb-card');
         if ($card.find('.q-text').data('summernote')) {
             $card.find('.q-text').summernote('destroy');
@@ -311,13 +336,14 @@ $(document).ready(function () {
             }
             const freshOpts = [0, 1, 2, 3].map(s => buildOptionRow('', s)).join('');
             $card.find('.options-list').html(freshOpts);
+            $card.find('.q-order').data('manual-order', false);
             $card.removeClass('has-error').find('.is-invalid').removeClass('is-invalid');
             reindexAll();
         };
 
         $('#resetConfirmTitle').text('Reset ' + qLabel + '?');
         $('#resetConfirmMsg').text('This will clear the statement and all options for ' + qLabel + '.');
-        resetModal.show();
+        if (resetModal) resetModal.show();
     });
 
     // RESET ENTIRE FORM (Yes/No Modal)
@@ -336,12 +362,12 @@ $(document).ready(function () {
 
             allExpanded = false;
             $('#toggleAllBtn').html('<i class="bi bi-arrows-expand me-1"></i> Expand All');
-            reindexAll();
+            reindexAll(true);
         };
 
         $('#resetConfirmTitle').text('Reset Entire Form?');
         $('#resetConfirmMsg').text('All unsaved questions and options will be cleared.');
-        resetModal.show();
+        if (resetModal) resetModal.show();
     });
 
     $('#resetConfirmYesBtn').on('click', function () {
@@ -349,7 +375,7 @@ $(document).ready(function () {
             pendingReset();
             pendingReset = null;
         }
-        resetModal.hide();
+        if (resetModal) resetModal.hide();
     });
 
     // Add / Remove Option
@@ -459,6 +485,8 @@ $(document).ready(function () {
         if (file) {
             $('#csvFileName').html('<span class="text-teal"><i class="bi bi-check-circle-fill me-1"></i>' + escapeHtml(file.name) + '</span>');
             $('#csvFileError').hide();
+        } else {
+            $('#csvFileName').text('Click here to choose CSV file');
         }
     });
 

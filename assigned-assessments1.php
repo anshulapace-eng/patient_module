@@ -2,12 +2,9 @@
 session_start();
 ob_start();
 
+require_once __DIR__ . '/includes/auth-middleware.php';
+app_require_roles([1]);
 require 'config.php';
-
-if (!isset($_SESSION['user_login']) || ($_SESSION['role'] ?? 0) != 1) {
-    header('Location: login.php');
-    exit;
-}
 
 $page_title = 'Assigned Assessments - Vimhans Academic';
 $assignments = [];

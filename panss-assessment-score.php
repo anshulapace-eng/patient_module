@@ -2,17 +2,14 @@
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 3]);
 
 require 'config.php';
 require 'panss-assessment-items.php';
 require 'panss-assessment-schema.php';
 require_once 'assessment-session.php';
 require 'assessment-demographics.php';
-
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
-    header('Location: login.php');
-    exit;
-}
 
 function panss_score_escape($value)
 {
@@ -41,7 +38,7 @@ if ($assessment_id === false || $assessment_id < 1) {
     $load_error = 'Assessment records are unavailable. Please try again later.';
 } else {
     $stmt = $conn->prepare(
-        'SELECT p.id, p.session_number, p.assessment_date, p.positive_score, p.negative_score, p.general_score,
+        'SELECT p.id, p.clinician_id, p.session_number, p.assessment_date, p.positive_score, p.negative_score, p.general_score,
                 p.composite_score, p.score_data, p.clinical_notes, p.demographic_data,
                 TRIM(CONCAT(COALESCE(u.first_name, \'\'), \' \', COALESCE(NULLIF(u.last_name, \'.\'), \'\'))) AS patient_name,
                 TRIM(CONCAT(COALESCE(c.first_name, \'\'), \' \', COALESCE(NULLIF(c.last_name, \'.\'), \'\'))) AS clinician_name

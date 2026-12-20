@@ -1,13 +1,12 @@
 <?php
 if (session_status() === PHP_SESSION_NONE) session_start();
 ob_start();
+require_once __DIR__ . '/includes/auth-middleware.php';
+app_require_roles([1, 3]);
+app_require_admin_for_delete_action('action', 'delete');
+$can_delete_assessments = app_can_delete_assessment_records();
 require 'config.php';
 require_once 'includes/toast-helper.php';
-
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
-    header('Location: login.php');
-    exit;
-}
 
 $page_title = 'Assessments - Vimhans Academic';
 $error_msg = '';
@@ -271,6 +270,7 @@ if ($error_msg !== '') {
                                             <i class="bi bi-pencil-square"></i>
                                         </button>
 
+                                        <?php if ($can_delete_assessments): ?>
                                         <!-- Delete Button -->
                                         <button
                                             type="button"
@@ -282,6 +282,7 @@ if ($error_msg !== '') {
                                         >
                                             <i class="bi bi-trash"></i>
                                         </button>
+                                        <?php endif; ?>
                                     </div>
                                 </td>
                             </tr>

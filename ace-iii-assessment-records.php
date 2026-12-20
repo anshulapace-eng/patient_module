@@ -4,16 +4,15 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 ob_start();
 
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 2, 3]);
+$current_user_id = (int) ($_SESSION['user_id'] ?? 0);
+$can_delete_records = app_can_delete_assessment_records();
+app_require_admin_for_delete_post(['delete_record_id', 'delete_patient_assessments', 'bulk_delete_patients', 'bulk_delete_sessions']);
+
 require 'config.php';
 require 'ace-iii-assessment-schema.php';
 require_once 'assessment-session.php';
-
-$current_role = (int) ($_SESSION['role'] ?? 0);
-$current_user_id = (int) ($_SESSION['user_id'] ?? 0);
-if (!isset($_SESSION['user_login']) || !in_array($current_role, [1, 2], true)) {
-    header('Location: login.php');
-    exit;
-}
 
 $page_title = 'ACE-III Assessment Records - Vimhans Academic';
 $records = [];
@@ -119,7 +118,8 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
                 list($interp_label, $interp_class) = ace_iii_interpretation_meta($total);
                 list($st_label, $st_class) = ace_iii_status_meta($r['status'] ?? 'Pending');
 
-                $can_edit = ($current_role === 1) || ($current_role === 2 && (int) $r['patient_id'] === $current_user_id);
+                $can_edit = in_array($current_role, [1, 3], true)
+                    || ($current_role === 2 && (int) $r['patient_id'] === $current_user_id);
                 $can_report = ($st_class === 'success');
                 $clinician_name = trim((string) $r['clinician_name']) ?: 'Waiting for scorer';
 
@@ -139,7 +139,7 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
                     'clinician'      => ace_iii_records_escape($clinician_name),
                     'can_report'     => $can_report,
                     'can_edit'       => $can_edit,
-                    'can_delete'     => $can_edit,
+                    'can_delete'     => $can_delete_records,
                 ];
             }
         }
@@ -174,16 +174,9 @@ if (
             $sql = 'DELETE a FROM ace_iii_assessments a
                     INNER JOIN users u ON u.id = a.patient_id AND u.role_id = 2 AND u.patient_id = ' . PATIENT_SCOPE_ID . '
                     WHERE a.id = ?';
-            if ($current_role !== 1) {
-                $sql .= ' AND a.patient_id = ?';
-            }
             $del_stmt = $conn->prepare($sql);
             if ($del_stmt) {
-                if ($current_role === 1) {
-                    $del_stmt->bind_param('i', $delete_id);
-                } else {
-                    $del_stmt->bind_param('ii', $delete_id, $current_user_id);
-                }
+                $del_stmt->bind_param('i', $delete_id);
                 if ($del_stmt->execute() && $del_stmt->affected_rows === 1) {
                     $_SESSION['ace_iii_saved'] = 'ACE-III session deleted successfully.';
                     $_SESSION['ace_iii_records_csrf'] = bin2hex(random_bytes(32));
@@ -198,9 +191,6 @@ if (
     } elseif (isset($_POST['delete_patient_assessments'])) {
         // 2. Delete All Sessions of One Patient
         $del_pid = filter_var($_POST['patient_id'] ?? null, FILTER_VALIDATE_INT);
-        if ($current_role !== 1) {
-            $del_pid = $current_user_id;
-        }
         if ($del_pid === false || $del_pid < 1) {
             $_SESSION['ace_iii_error'] = 'Invalid patient reference.';
         } else {
@@ -225,9 +215,6 @@ if (
         // 3. Bulk Delete Selected Patients (Main Table)
         $raw_ids = isset($_POST['patient_ids']) && is_array($_POST['patient_ids']) ? $_POST['patient_ids'] : [];
         $valid_ids = array_values(array_unique(array_filter(array_map('intval', $raw_ids), function ($v) { return $v > 0; })));
-        if ($current_role !== 1) {
-            $valid_ids = in_array($current_user_id, $valid_ids, true) ? [$current_user_id] : [];
-        }
 
         if (empty($valid_ids)) {
             $_SESSION['ace_iii_error'] = 'Please select at least one patient.';
@@ -260,19 +247,11 @@ if (
             $_SESSION['ace_iii_error'] = 'Please select at least one session.';
         } else {
             $placeholders = implode(',', array_fill(0, count($valid_ids), '?'));
-            if ($current_role === 1) {
-                $sql = "DELETE a FROM ace_iii_assessments a
-                        INNER JOIN users u ON u.id = a.patient_id AND u.role_id = 2 AND u.patient_id = " . PATIENT_SCOPE_ID . "
-                        WHERE a.id IN ($placeholders)";
-                $types = str_repeat('i', count($valid_ids));
-                $params = $valid_ids;
-            } else {
-                $sql = "DELETE a FROM ace_iii_assessments a
-                        INNER JOIN users u ON u.id = a.patient_id AND u.role_id = 2 AND u.patient_id = " . PATIENT_SCOPE_ID . "
-                        WHERE a.id IN ($placeholders) AND a.patient_id = ?";
-                $types = str_repeat('i', count($valid_ids)) . 'i';
-                $params = array_merge($valid_ids, [$current_user_id]);
-            }
+            $sql = "DELETE a FROM ace_iii_assessments a
+                    INNER JOIN users u ON u.id = a.patient_id AND u.role_id = 2 AND u.patient_id = " . PATIENT_SCOPE_ID . "
+                    WHERE a.id IN ($placeholders)";
+            $types = str_repeat('i', count($valid_ids));
+            $params = $valid_ids;
             $stmt = $conn->prepare($sql);
             if ($stmt) {
                 $stmt->bind_param($types, ...$params);
@@ -510,7 +489,7 @@ require 'layout/base.php';
     .ace-patient-name { font-weight: 700; color: var(--ar-text); white-space: nowrap; }
     .ace-domain-num { font-weight: 600; color: #475569; text-align: center; }
 
-    /* Exact Original Total, Interpretation & Status Designs */
+    /* Total, Interpretation & Status Designs */
     .ace-records-total {
         display: inline-flex;
         align-items: center;
@@ -632,9 +611,11 @@ require 'layout/base.php';
             <div class="ace-panel-head">
                 <h2>Assessment History</h2>
                 <div class="d-flex align-items-center gap-2">
-                    <button type="button" id="mainBulkDeleteBtn" class="btn btn-sm btn-danger d-none">
-                        <i class="bi bi-trash me-1"></i> Delete Selected (<span id="mainSelectedCount">0</span>)
-                    </button>
+                    <?php if ($can_delete_records): ?>
+                        <button type="button" id="mainBulkDeleteBtn" class="btn btn-sm btn-danger d-none">
+                            <i class="bi bi-trash me-1"></i> Delete Selected (<span id="mainSelectedCount">0</span>)
+                        </button>
+                    <?php endif; ?>
                     <span class="ace-count-pill">
                         <?php echo $total_patients; ?> Patient<?php echo $total_patients === 1 ? '' : 's'; ?>
                         &middot;
@@ -650,99 +631,108 @@ require 'layout/base.php';
             <?php else: ?>
                 <div class="table-responsive ace-table-wrap">
                     <table id="aceRecordsTable" class="ace-records-table custom-datatable">
-    <thead>
-        <tr>
-            <th class="no-sort text-center" style="width: 34px;">
-                <input type="checkbox" class="form-check-input js-main-select-all" aria-label="Select all patients">
-            </th>
-            <th>Date</th>
-            <th>Patient</th>
-            <th>Sessions</th>
-            <th>Status</th>
-            <th>Clinician</th>
-            <th class="no-sort">Action</th>
-        </tr>
-    </thead>
-    <tbody>
-        <?php foreach ($grouped_patients as $pid => $group):
-            $latest = $group['latest'];
-            $session_count = (int) $group['session_count'];
-            $patient_name = $group['patient_name'];
-            $initials = ace_iii_get_initials($patient_name);
+                        <thead>
+                            <tr>
+                                <?php if ($can_delete_records): ?>
+                                    <th class="no-sort text-center" style="width: 34px;">
+                                        <input type="checkbox" class="form-check-input js-main-select-all" aria-label="Select all patients">
+                                    </th>
+                                <?php endif; ?>
+                                <th>Date</th>
+                                <th>Patient</th>
+                                <th>Sessions</th>
+                                <th>Status</th>
+                                <th>Clinician</th>
+                                <th class="no-sort">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($grouped_patients as $pid => $group):
+                                $latest = $group['latest'];
+                                $session_count = (int) $group['session_count'];
+                                $patient_name = $group['patient_name'];
+                                $initials = ace_iii_get_initials($patient_name);
 
-            if ($group['has_pending']) {
-                $status_label = 'Pending';
-                $status_class = 'pending';
-            } elseif ($group['has_draft']) {
-                $status_label = 'Draft';
-                $status_class = 'draft';
-            } else {
-                $status_label = 'Success';
-                $status_class = 'success';
-            }
+                                if ($group['has_pending']) {
+                                    $status_label = 'Pending';
+                                    $status_class = 'pending';
+                                } elseif ($group['has_draft']) {
+                                    $status_label = 'Draft';
+                                    $status_class = 'draft';
+                                } else {
+                                    $status_label = 'Success';
+                                    $status_class = 'success';
+                                }
 
-            $can_manage = ($current_role === 1) || ($current_role === 2 && $pid === $current_user_id);
-            $clinician_name = trim((string) $latest['clinician_name']) ?: 'Waiting for scorer';
-        ?>
-            <tr>
-                <td class="text-center">
-                    <?php if ($can_manage): ?>
-                        <input type="checkbox" class="form-check-input js-main-row-check" value="<?php echo $pid; ?>" aria-label="Select <?php echo ace_iii_records_escape($patient_name); ?>">
-                    <?php endif; ?>
-                </td>
-                <td data-order="<?php echo ace_iii_records_escape($latest['assessment_date']); ?>" style="white-space:nowrap;">
-                    <?php echo ace_iii_records_escape(date('d M Y', strtotime($latest['assessment_date']))); ?>
-                </td>
-                <td>
-                    <div class="patient-identity">
-                        <span class="patient-avatar" aria-hidden="true"><?php echo ace_iii_records_escape($initials); ?></span>
-                        <span class="ace-patient-name"><?php echo ace_iii_records_escape($patient_name); ?></span>
-                    </div>
-                </td>
-                <td data-order="<?php echo $session_count; ?>">
-                    <button type="button"
-                            class="sessions-modal-btn js-open-sessions"
-                            data-patient-id="<?php echo $pid; ?>"
-                            data-patient-name="<?php echo ace_iii_records_escape($patient_name); ?>">
-                        <i class="fa-solid fa-layer-group fa-xs" aria-hidden="true"></i>
-                        <span><?php echo $session_count; ?> Session<?php echo $session_count === 1 ? '' : 's'; ?></span>
-                    </button>
-                </td>
-                <td>
-                    <span class="ace-records-status <?php echo $status_class; ?>">
-                        <?php echo ace_iii_records_escape($status_label); ?>
-                    </span>
-                </td>
-                <td style="white-space:nowrap;">
-                    <?php echo ace_iii_records_escape($clinician_name); ?>
-                </td>
-                <td>
-                    <div class="d-flex align-items-center gap-2">
-                        <a class="ace-icon-btn ace-chart-btn text-decoration-none"
-                           href="assessment-session-report.php?type=ace&patient_id=<?php echo $pid; ?>"
-                           title="Session Progress Report (Pie Chart)"
-                           aria-label="Session Progress Report">
-                            <i class="fa-solid fa-chart-pie"></i>
-                        </a>
-                        <?php if ($can_manage): ?>
-                            <button type="button"
-                                    class="ace-icon-btn ace-delete-btn js-open-delete"
-                                    data-id="<?php echo $pid; ?>"
-                                    data-field="patient_id"
-                                    data-submit="delete_patient_assessments"
-                                    data-msg="Delete all <?php echo $session_count; ?> ACE-III session<?php echo $session_count === 1 ? '' : 's'; ?> for <?php echo ace_iii_records_escape($patient_name); ?>?"
-                                    title="Delete All Sessions"
-                                    aria-label="Delete All Sessions">
-                                <i class="bi bi-trash" aria-hidden="true"></i>
-                            </button>
-                        <?php endif; ?>
-                    </div>
-                </td>
-            </tr>
-        <?php endforeach; ?>
-    </tbody>
-</table>
+                                $can_progress_report = ($status_class === 'success');
+                                $clinician_name = trim((string) $latest['clinician_name']) ?: 'Waiting for scorer';
+                            ?>
+                                <tr>
+                                    <?php if ($can_delete_records): ?>
+                                        <td class="text-center">
+                                            <input type="checkbox" class="form-check-input js-main-row-check" value="<?php echo $pid; ?>" aria-label="Select <?php echo ace_iii_records_escape($patient_name); ?>">
+                                        </td>
+                                    <?php endif; ?>
+                                    <td data-order="<?php echo ace_iii_records_escape($latest['assessment_date']); ?>" style="white-space:nowrap;">
+                                        <?php echo ace_iii_records_escape(date('d M Y', strtotime($latest['assessment_date']))); ?>
+                                    </td>
+                                    <td>
+                                        <div class="patient-identity">
+                                            <span class="patient-avatar" aria-hidden="true"><?php echo ace_iii_records_escape($initials); ?></span>
+                                            <span class="ace-patient-name"><?php echo ace_iii_records_escape($patient_name); ?></span>
+                                        </div>
+                                    </td>
+                                    <td data-order="<?php echo $session_count; ?>">
+                                        <button type="button"
+                                                class="sessions-modal-btn js-open-sessions"
+                                                data-patient-id="<?php echo $pid; ?>"
+                                                data-patient-name="<?php echo ace_iii_records_escape($patient_name); ?>"
+                                                data-can-progress="<?php echo $can_progress_report ? '1' : '0'; ?>">
+                                            <i class="fa-solid fa-layer-group fa-xs" aria-hidden="true"></i>
+                                            <span><?php echo $session_count; ?> Session<?php echo $session_count === 1 ? '' : 's'; ?></span>
+                                        </button>
+                                    </td>
+                                    <td>
+                                        <span class="ace-records-status <?php echo $status_class; ?>">
+                                            <?php echo ace_iii_records_escape($status_label); ?>
+                                        </span>
+                                    </td>
+                                    <td style="white-space:nowrap;">
+                                        <?php echo ace_iii_records_escape($clinician_name); ?>
+                                    </td>
+                                    <td>
+                                        <div class="d-flex align-items-center gap-2">
+                                            <?php if ($can_progress_report): ?>
+                                                <a class="ace-icon-btn ace-chart-btn text-decoration-none"
+                                                   href="assessment-session-report.php?type=ace&patient_id=<?php echo $pid; ?>"
+                                                   title="Session Progress Report"
+                                                   aria-label="Session Progress Report">
+                                                    <i class="fa-solid fa-chart-pie"></i>
+                                                </a>
+                                            <?php endif; ?>
 
+                                            <?php if ($can_delete_records): ?>
+                                                <button type="button"
+                                                        class="ace-icon-btn ace-delete-btn js-open-delete"
+                                                        data-id="<?php echo $pid; ?>"
+                                                        data-field="patient_id"
+                                                        data-submit="delete_patient_assessments"
+                                                        data-msg="Delete all <?php echo $session_count; ?> ACE-III session<?php echo $session_count === 1 ? '' : 's'; ?> for <?php echo ace_iii_records_escape($patient_name); ?>?"
+                                                        title="Delete All Sessions"
+                                                        aria-label="Delete All Sessions">
+                                                    <i class="bi bi-trash" aria-hidden="true"></i>
+                                                </button>
+                                            <?php endif; ?>
+
+                                            <?php if (!$can_progress_report && !$can_delete_records): ?>
+                                                <span class="text-muted small">—</span>
+                                            <?php endif; ?>
+                                        </div>
+                                    </td>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
                 </div>
             <?php endif; ?>
         </section>
@@ -769,6 +759,7 @@ window.SESSIONS_MODAL = {
     title: 'ACE-III',
     ajaxUrl: 'ace-iii-assessment-records.php',
     csrf: <?php echo json_encode($_SESSION['ace_iii_records_csrf']); ?>,
+    canDelete: <?php echo $can_delete_records ? 'true' : 'false'; ?>,
     deleteField: 'delete_record_id',
     deleteSubmit: '',
     bulkMainField: 'patient_ids[]',

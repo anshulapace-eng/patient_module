@@ -1,18 +1,22 @@
 <?php
-if (session_status() === PHP_SESSION_NONE) session_start();
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
 ob_start();
+
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 3]);
 $page_title = "Assign Assessments - Vimhans Academic";
 require('layout/base.php');
-
-error_reporting(E_ALL);
-ini_set('display_errors', 1);
 
 include 'config.php';
 $success_msg     = '';
 $error_msg       = '';
 $generated_links = [];
+if (!isset($_SESSION['assignment_csrf'])) {
+    $_SESSION['assignment_csrf'] = bin2hex(random_bytes(32));
+}
 
-// Ensure `access_token` column exists in `assigned_assessments`
 // Ensure `access_token` and `form_url` columns exist
 $has_form_url = false;
 if (isset($conn)) {
@@ -57,42 +61,57 @@ if (isset($conn)) {
     }
 }
 
-if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['assign_assessments'])) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['assign_assessments'])) {
     $patient_type   = $_POST['patient_type'] ?? 'existing';
     $patient_id     = 0;
-    $assessment_ids = $_POST['assessment_ids'] ?? [];
+    $assessment_ids = (isset($_POST['assessment_ids']) && is_array($_POST['assessment_ids'])) ? $_POST['assessment_ids'] : [];
+    $csrf_token     = $_POST['csrf_token'] ?? '';
 
-    if (empty($assessment_ids)) {
+    if (!is_string($csrf_token) || !hash_equals($_SESSION['assignment_csrf'], $csrf_token)) {
+        $error_msg = 'Session expired. Please reload and try again.';
+    } elseif ($current_role === 3 && $patient_type === 'new') {
+        $error_msg = 'Doctors and therapists can assign assessments only to existing registered patients.';
+    } elseif (empty($assessment_ids)) {
         $error_msg = "Please select at least one assessment to assign.";
     } else {
-        if ($patient_type == 'new') {
-            $first_name   = trim($_POST['first_name'] ?? '');
-            $last_name    = trim($_POST['last_name'] ?? '.');
-            $phone        = trim($_POST['phone'] ?? '');
-            $email        = trim($_POST['email'] ?? '');
-            $address      = trim($_POST['address'] ?? '');
-            $raw_password = trim($_POST['password'] ?? '');
+        if ($patient_type === 'new') {
+            $first_name   = trim((string) ($_POST['first_name'] ?? ''));
+            $last_name    = trim((string) ($_POST['last_name'] ?? '.'));
+            $phone        = trim((string) ($_POST['phone'] ?? ''));
+            $email        = trim((string) ($_POST['email'] ?? ''));
+            $address      = trim((string) ($_POST['address'] ?? ''));
+            $raw_password = trim((string) ($_POST['password'] ?? ''));
             $password_to_store = !empty($raw_password) ? sha1($raw_password) : sha1('12345678');
 
-            $check = $conn->prepare("SELECT id FROM users WHERE phone = ? LIMIT 1");
-            $check->bind_param("s", $phone);
-            $check->execute();
-            $check->store_result();
+            if ($first_name === '' || $phone === '') {
+                $error_msg = "First name and mobile number are required.";
+            } else {
+                $check = $conn->prepare("SELECT id FROM users WHERE phone = ? LIMIT 1");
+                if ($check) {
+                    $check->bind_param("s", $phone);
+                    $check->execute();
+                    $check->store_result();
 
-            if ($check->num_rows > 0) {
-                $error_msg = "This phone number is already registered! Please use 'Existing Registered Patient' option.";
-            } elseif (!empty($email)) {
-                $check_email = $conn->prepare("SELECT id FROM users WHERE email = ? LIMIT 1");
-                $check_email->bind_param("s", $email);
-                $check_email->execute();
-                $check_email->store_result();
+                    if ($check->num_rows > 0) {
+                        $error_msg = "This phone number is already registered! Please use 'Existing Registered Patient' option.";
+                    } elseif (!empty($email)) {
+                        $check_email = $conn->prepare("SELECT id FROM users WHERE email = ? LIMIT 1");
+                        if ($check_email) {
+                            $check_email->bind_param("s", $email);
+                            $check_email->execute();
+                            $check_email->store_result();
 
-                if ($check_email->num_rows > 0) {
-                    $error_msg = "This email address is already registered! Please use another email or log in.";
+                            if ($check_email->num_rows > 0) {
+                                $error_msg = "This email address is already registered! Please use another email or log in.";
+                            }
+                            $check_email->close();
+                        }
+                    }
+                    $check->close();
+                } else {
+                    $error_msg = "Could not verify patient details. Please try again.";
                 }
-                $check_email->close();
             }
-            $check->close();
 
             if (empty($error_msg)) {
                 $stmt_ins = $conn->prepare("INSERT INTO users (first_name, last_name, phone, email, address, password, status, role_id, patient_id) VALUES (?, ?, ?, ?, ?, ?, 1, 2, " . PATIENT_SCOPE_ID . ")");
@@ -110,7 +129,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['assign_assessments']))
             }
         } else {
             $patient_id = intval($_POST['existing_patient_id'] ?? 0);
-            if ($patient_id == 0) {
+            if ($patient_id === 0) {
                 $error_msg = "Please search and select a valid patient.";
             }
         }
@@ -137,40 +156,56 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['assign_assessments']))
             $already_pending_count = 0;
 
             $check_stmt  = $conn->prepare("SELECT id, access_token FROM assigned_assessments WHERE patient_id = ? AND assessment_id = ? AND status = 'Pending' LIMIT 1");
-            $stmt_assign = $conn->prepare("INSERT INTO assigned_assessments (patient_id, assessment_id, status, access_token) VALUES (?, ?, 'Pending', ?)");
+            $stmt_assign = $assignment_owner_ready
+                ? $conn->prepare("INSERT INTO assigned_assessments (patient_id, assessment_id, status, access_token, assigned_by) VALUES (?, ?, 'Pending', ?, ?)")
+                : false;
+            $assigned_by = (int) ($_SESSION['user_id'] ?? 0);
 
-            foreach ($assessment_ids as $a_id) {
-                $a_id = (int) $a_id;
-                $check_stmt->bind_param("ii", $patient_id, $a_id);
-                $check_stmt->execute();
-                $check_res = $check_stmt->get_result();
+            if (!$check_stmt) {
+                $error_msg = 'Could not verify existing assignments. Please try again.';
+            } else {
+                foreach ($assessment_ids as $a_id) {
+                    $a_id = (int) $a_id;
+                    if ($a_id < 1) {
+                        continue;
+                    }
+                    $check_stmt->bind_param("ii", $patient_id, $a_id);
+                    $check_stmt->execute();
+                    $check_res = $check_stmt->get_result();
 
-                if ($check_res && $check_res->num_rows > 0) {
-                    $already_pending_count++;
-                } else {
-                    $token = bin2hex(random_bytes(16));
-                    $stmt_assign->bind_param("iis", $patient_id, $a_id, $token);
-                    if ($stmt_assign->execute()) {
-                        $newly_assigned_count++;
-                        $asmt_info = $assessments_map[$a_id] ?? ['title' => 'Assessment #' . $a_id, 'form_url' => ''];
-                        $generated_links[] = [
-                            'title' => $asmt_info['title'],
-                            'url'   => build_assessment_link((string) ($asmt_info['form_url'] ?? ''), $token),
-                        ];
+                    if ($check_res && $check_res->num_rows > 0) {
+                        $already_pending_count++;
+                    } else {
+                        $token = bin2hex(random_bytes(16));
+                        if (!$stmt_assign) {
+                            $error_msg = 'Assignment ownership could not be saved. Please contact the system administrator.';
+                            break;
+                        }
+                        $stmt_assign->bind_param("iisi", $patient_id, $a_id, $token, $assigned_by);
+                        if ($stmt_assign->execute()) {
+                            $newly_assigned_count++;
+                            $asmt_info = $assessments_map[$a_id] ?? ['title' => 'Assessment #' . $a_id, 'form_url' => ''];
+                            $generated_links[] = [
+                                'title' => $asmt_info['title'],
+                                'url'   => build_assessment_link((string) ($asmt_info['form_url'] ?? ''), $token),
+                            ];
+                        }
                     }
                 }
+                $check_stmt->close();
             }
 
-            $check_stmt->close();
-            $stmt_assign->close();
+            if ($stmt_assign) {
+                $stmt_assign->close();
+            }
 
-            if ($newly_assigned_count > 0 && $already_pending_count == 0) {
+            if ($newly_assigned_count > 0 && $already_pending_count === 0) {
                 $success_msg = "$newly_assigned_count Assessment(s) successfully assigned to the patient!";
             } elseif ($newly_assigned_count > 0 && $already_pending_count > 0) {
                 $success_msg = "$newly_assigned_count assessment(s) assigned! ($already_pending_count skipped because they are already 'Pending').";
-            } elseif ($newly_assigned_count == 0 && $already_pending_count > 0) {
+            } elseif ($newly_assigned_count === 0 && $already_pending_count > 0) {
                 $error_msg = "Selected assessment(s) are already 'Pending' for this patient. Patient must complete them first.";
-            } else {
+            } elseif (empty($error_msg)) {
                 $error_msg = "Failed to assign assessments. Please try again.";
             }
         }
@@ -271,12 +306,12 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['assign_assessments']))
 
     <?php if ($success_msg): ?>
         <div class="alert alert-success fw-semibold border-0 shadow-sm">
-            <i class="bi bi-check-circle-fill me-1"></i> <?php echo htmlspecialchars($success_msg); ?>
+            <i class="bi bi-check-circle-fill me-1"></i> <?php echo htmlspecialchars($success_msg, ENT_QUOTES, 'UTF-8'); ?>
         </div>
     <?php endif; ?>
     <?php if ($error_msg): ?>
         <div class="alert alert-danger fw-semibold border-0 shadow-sm">
-            <i class="bi bi-exclamation-triangle-fill me-1"></i> <?php echo htmlspecialchars($error_msg); ?>
+            <i class="bi bi-exclamation-triangle-fill me-1"></i> <?php echo htmlspecialchars($error_msg, ENT_QUOTES, 'UTF-8'); ?>
         </div>
     <?php endif; ?>
 
@@ -293,13 +328,13 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['assign_assessments']))
             </div>
             <?php foreach ($generated_links as $lnk): ?>
                 <div class="bg-white border rounded-2 p-2 mb-2">
-                    <div class="fw-bold small text-dark mb-1"><?php echo htmlspecialchars($lnk['title']); ?></div>
+                    <div class="fw-bold small text-dark mb-1"><?php echo htmlspecialchars($lnk['title'], ENT_QUOTES, 'UTF-8'); ?></div>
                     <div class="input-group input-group-sm">
-                        <input type="text" class="form-control bg-light" value="<?php echo htmlspecialchars($lnk['url']); ?>" readonly>
-                        <button type="button" class="btn btn-outline-secondary btn-copy-link" data-link="<?php echo htmlspecialchars($lnk['url']); ?>">
+                        <input type="text" class="form-control bg-light" value="<?php echo htmlspecialchars($lnk['url'], ENT_QUOTES, 'UTF-8'); ?>" readonly>
+                        <button type="button" class="btn btn-outline-secondary btn-copy-link" data-link="<?php echo htmlspecialchars($lnk['url'], ENT_QUOTES, 'UTF-8'); ?>">
                             <i class="bi bi-clipboard"></i> Copy
                         </button>
-                        <a href="<?php echo htmlspecialchars($lnk['url']); ?>" target="_blank" class="btn btn-success">
+                        <a href="<?php echo htmlspecialchars($lnk['url'], ENT_QUOTES, 'UTF-8'); ?>" target="_blank" class="btn btn-success">
                             <i class="bi bi-box-arrow-up-right"></i> Open
                         </a>
                     </div>
@@ -309,18 +344,21 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['assign_assessments']))
     <?php endif; ?>
 
     <form method="POST" action="">
+        <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['assignment_csrf'], ENT_QUOTES, 'UTF-8'); ?>">
         <!-- 1. PATIENT SELECTION CARD -->
         <div class="custom-card">
             <div class="section-title">1. Patient Details</div>
 
-            <div class="radio-group">
-                <label class="radio-card active" id="lbl_existing">
-                    <input type="radio" name="patient_type" value="existing" checked> Existing Registered Patient
-                </label>
-                <label class="radio-card" id="lbl_new">
-                    <input type="radio" name="patient_type" value="new"> Register New Patient
-                </label>
-            </div>
+            <?php if ($current_role === 1): ?>
+                <div class="radio-group">
+                    <label class="radio-card active" id="lbl_existing">
+                        <input type="radio" name="patient_type" value="existing" checked> Existing Registered Patient
+                    </label>
+                    <label class="radio-card" id="lbl_new">
+                        <input type="radio" name="patient_type" value="new"> Register New Patient
+                    </label>
+                </div>
+            <?php endif; ?>
 
             <div id="existing_patient_section">
                 <label class="form-label">Search Patient (By Phone or Name) *</label>
@@ -330,6 +368,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['assign_assessments']))
                 <small class="text-muted d-block mt-2">Start typing a mobile number or name to search...</small>
             </div>
 
+            <?php if ($current_role === 1): ?>
             <div id="new_patient_section" style="display: none;">
                 <div class="row g-3">
                     <div class="col-md-6">
@@ -358,6 +397,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['assign_assessments']))
                     </div>
                 </div>
             </div>
+            <?php endif; ?>
         </div>
 
         <!-- 2. ASSESSMENT ASSIGNMENT CARD -->
@@ -378,7 +418,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['assign_assessments']))
                     <?php foreach ($assessments as $asm): ?>
                         <label class="assessment-item w-100 mb-1">
                             <input type="checkbox" name="assessment_ids[]" value="<?php echo (int) $asm['id']; ?>" class="assessment-checkbox">
-                            <span class="fw-medium text-dark"><?php echo htmlspecialchars($asm['title']); ?></span>
+                            <span class="fw-medium text-dark"><?php echo htmlspecialchars($asm['title'], ENT_QUOTES, 'UTF-8'); ?></span>
                         </label>
                     <?php endforeach; ?>
                 <?php endif; ?>

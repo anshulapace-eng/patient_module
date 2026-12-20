@@ -2,11 +2,8 @@
 if (session_status() === PHP_SESSION_NONE) {
     session_start(); 
 }
-
-if (!isset($_SESSION['user_login'])) { 
-    header("Location: login.php");
-    exit();
-}
+require_once __DIR__ . '/../includes/auth-middleware.php';
+app_require_roles([1, 2, 3]);
 
 header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
 header("Cache-Control: post-check=0, pre-check=0", false);
