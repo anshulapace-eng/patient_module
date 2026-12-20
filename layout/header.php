@@ -25,7 +25,10 @@
                         
                         <!-- Role ke liye Div -->
                         <div class="user-role text-muted lh-1 text-nowrap" style="font-size: 0.7rem;">
-                            <?= (isset($_SESSION['role']) && $_SESSION['role'] == "1") ? "Admin" : "User" ?> 
+                            <?php
+                            $header_role = (int) ($_SESSION['role'] ?? 0);
+                            echo $header_role === 1 ? 'Admin' : ($header_role === 2 ? 'Patient' : ($header_role === 3 ? 'Doctor / Therapist' : 'User'));
+                            ?>
                         </div>
 
                     </div>

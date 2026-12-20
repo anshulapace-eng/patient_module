@@ -22,9 +22,9 @@ if ($is_token_mode) {
     assessment_token_prevent_caching();
 }
 
-if (!$is_token_mode && (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1)) {
-    header('Location: login.php');
-    exit;
+if (!$is_token_mode) {
+    require_once __DIR__ . '/includes/auth-middleware.php';
+    app_require_roles([1, 3]);
 }
 
 $page_title = 'BAI Assessment - Vimhans Academic';
@@ -116,8 +116,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $session_schema_ready && !$is_token
                 break;
             }
             $selected_text = '';
+            $matched = false;
             foreach ($question['options'] as $option) {
-                if ((int) $option['score_value'] === (int) $score) $selected_text = $option['option_text'];
+                if ((int) $option['score_value'] === (int) $score) {
+                    $selected_text = $option['option_text'];
+                    $matched = true;
+                    break;
+                }
+            }
+            if (!$matched) {
+                $error_msg = 'Please select a valid option for every question.';
+                break;
             }
             $total += (int) $score;
             $responses[$question['id']] = [
@@ -309,10 +318,12 @@ if ($error_msg !== '') {
                         <label for="assessment_date">Assessment Date <span class="text-danger">*</span></label>
                         <input type="date" name="assessment_date" id="assessment_date" class="form-control" value="<?php echo bai_escape($form_date); ?>" required>
                     </div>
+                    <?php if (!$is_token_mode): ?>
                     <div class="bai-field">
                         <label for="clinician_name">Evaluating Clinician</label>
                         <input type="text" id="clinician_name" class="form-control bg-light" value="<?php echo bai_escape($clinician_name); ?>" readonly>
                     </div>
+                    <?php endif; ?>
                     <div class="bai-field">
                         <?php echo assessment_session_field($session_number_preview); ?>
                     </div>

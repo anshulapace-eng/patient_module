@@ -4,13 +4,14 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 ob_start();
 
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 2, 3]);
+$current_user_id = (int) ($_SESSION['user_id'] ?? 0);
+$can_delete_records = app_can_delete_assessment_records();
+app_require_admin_for_delete_post(['delete_response_id', 'delete_patient_responses', 'bulk_delete_patients', 'bulk_delete_sessions']);
+
 require 'config.php';
 require_once 'assessment-session.php';
-
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
-    header('Location: login.php');
-    exit;
-}
 
 $assessment_id = 2;
 $page_title = 'BAI Assessment Records - Vimhans Academic';
@@ -68,6 +69,9 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
     header('Cache-Control: no-store, no-cache, must-revalidate');
 
     $ajax_pid = filter_var($_GET['patient_id'] ?? null, FILTER_VALIDATE_INT);
+    if ($current_role === 2) {
+        $ajax_pid = $current_user_id;
+    }
     if (!$session_schema_ready || !isset($conn) || $ajax_pid === false || $ajax_pid < 1) {
         echo json_encode(['status' => 'error', 'rows' => []]);
         exit;
@@ -80,7 +84,7 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
             ar.total_score,
             ar.session_number,
             ar.status_text AS result_status,
-            ar.assessment_date AS completed_date
+            COALESCE(NULLIF(ar.assessment_date, '0000-00-00'), DATE(aa.assigned_date)) AS completed_date
         FROM assessment_responses ar
         INNER JOIN assigned_assessments aa ON aa.id = ar.assignment_id AND aa.assessment_id = ?
         INNER JOIN users u ON u.id = ar.patient_id
@@ -89,7 +93,6 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
         INNER JOIN assessments a ON a.id = aa.assessment_id
         WHERE ar.patient_id = ?
         ORDER BY ar.id DESC";
-
     $stmt = $conn->prepare($ajax_sql);
     $rows = [];
     if ($stmt) {
@@ -104,7 +107,7 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
                 $status_txt = trim((string) ($r['result_status'] ?: $default_label));
                 $comp_date = !empty($r['completed_date'])
                     ? date('d M Y', strtotime($r['completed_date']))
-                    : (!empty($r['assigned_date']) ? date('d M Y', strtotime($r['assigned_date'])) : '—');
+                    : '—';
 
                 $rows[] = [
                     'id'             => (int) $r['response_id'],
@@ -114,6 +117,7 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
                     'status'         => '<span class="status-pill"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> Completed</span>',
                     'result_score'   => '<span class="result-text" style="color:' . $res_color . ';">' . bai_rec_escape($status_txt) . '</span><br><span class="result-score">Score: ' . $score . ' / 63</span>',
                     'completed_date' => $comp_date,
+                    'can_delete'     => $can_delete_records,
                 ];
             }
         }
@@ -286,7 +290,7 @@ if (!$session_schema_ready) {
         ar.total_score,
         ar.session_number,
         ar.status_text AS result_status,
-        ar.assessment_date AS completed_date
+        COALESCE(NULLIF(ar.assessment_date, '0000-00-00'), DATE(aa.assigned_date)) AS completed_date
     FROM assessment_responses ar
     INNER JOIN assigned_assessments aa ON aa.id = ar.assignment_id AND aa.assessment_id = ?
     INNER JOIN users u ON u.id = ar.patient_id
@@ -294,6 +298,9 @@ if (!$session_schema_ready) {
         AND u.patient_id = " . PATIENT_SCOPE_ID . "
     INNER JOIN assessments a ON a.id = aa.assessment_id
     ORDER BY ar.id DESC";
+    if ($current_role === 2) {
+        $query = str_replace('ORDER BY ar.id DESC', 'WHERE ar.patient_id = ' . $current_user_id . ' ORDER BY ar.id DESC', $query);
+    }
 
     $stmt = $conn->prepare($query);
     if ($stmt) {
@@ -448,18 +455,8 @@ require 'layout/base.php';
         color: #166534;
     }
 
-    .result-text {
-        font-weight: 700;
-        font-size: 13px;
-    }
-
-    .result-score {
-        display: inline-block;
-        margin-top: 2px;
-        font-size: 11.5px;
-        font-weight: 600;
-        color: var(--br-muted);
-    }
+    .result-text { font-weight: 700; font-size: 13px; }
+    .result-score { display: inline-block; margin-top: 2px; font-size: 11.5px; font-weight: 600; color: var(--br-muted); }
 
     /* Compact Action Buttons */
     .bai-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 7px; font-size: 12.5px; transition: all 0.15s ease; cursor: pointer; }
@@ -546,9 +543,11 @@ require 'layout/base.php';
             <div class="panel-top">
                 <h2>Completed Records</h2>
                 <div class="d-flex align-items-center gap-2">
-                    <button type="button" id="mainBulkDeleteBtn" class="btn btn-sm btn-danger d-none">
-                        <i class="bi bi-trash me-1"></i> Delete Selected (<span id="mainSelectedCount">0</span>)
-                    </button>
+                    <?php if ($can_delete_records): ?>
+                        <button type="button" id="mainBulkDeleteBtn" class="btn btn-sm btn-danger d-none">
+                            <i class="bi bi-trash me-1"></i> Delete Selected (<span id="mainSelectedCount">0</span>)
+                        </button>
+                    <?php endif; ?>
                     <span class="panel-count-pill">
                         <?php echo $unique_patients; ?> Patient<?php echo $unique_patients === 1 ? '' : 's'; ?>
                         &middot;
@@ -566,14 +565,15 @@ require 'layout/base.php';
                     <table class="records-table custom-datatable" id="baiRecordsTable">
                         <thead>
                             <tr>
-                                <th class="no-sort text-center" style="width: 34px;">
-                                    <input type="checkbox" class="form-check-input js-main-select-all" aria-label="Select all patients">
-                                </th>
+                                <?php if ($can_delete_records): ?>
+                                    <th class="no-sort text-center" style="width: 34px;">
+                                        <input type="checkbox" class="form-check-input js-main-select-all" aria-label="Select all patients">
+                                    </th>
+                                <?php endif; ?>
                                 <th>Patient</th>
                                 <th>Assessment</th>
                                 <th>Sessions</th>
                                 <th>Status</th>
-                              
                                 <th class="no-sort">Actions</th>
                             </tr>
                         </thead>
@@ -584,16 +584,13 @@ require 'layout/base.php';
                             $session_count = (int) $group['session_count'];
                             $patient_name = $group['patient_name'];
                             $initials = bai_get_initials($patient_name);
-                            $avg_score = $session_count > 0 ? round($group['score_sum'] / $session_count, 1) : 0;
-                            list($avg_label, $avg_color) = bai_result_meta($avg_score);
-                            $display_label = $session_count > 1 ? $avg_label : ($latest['result_status'] ?: $avg_label);
-                            $comp_raw = !empty($latest['completed_date']) ? $latest['completed_date'] : ($latest['assigned_date'] ?? '');
-                            $comp_display = $comp_raw !== '' ? date('d M Y', strtotime($comp_raw)) : '—';
                             ?>
                             <tr>
-                                <td class="text-center">
-                                    <input type="checkbox" class="form-check-input js-main-row-check" value="<?php echo $pid; ?>" aria-label="Select <?php echo bai_rec_escape($patient_name); ?>">
-                                </td>
+                                <?php if ($can_delete_records): ?>
+                                    <td class="text-center">
+                                        <input type="checkbox" class="form-check-input js-main-row-check" value="<?php echo $pid; ?>" aria-label="Select <?php echo bai_rec_escape($patient_name); ?>">
+                                    </td>
+                                <?php endif; ?>
                                 <td>
                                     <div class="patient-identity">
                                         <span class="patient-avatar" aria-hidden="true"><?php echo bai_rec_escape($initials); ?></span>
@@ -617,25 +614,26 @@ require 'layout/base.php';
                                         <i class="bi bi-check-circle-fill" aria-hidden="true"></i> Completed
                                     </span>
                                 </td>
-                                
                                 <td>
                                     <div class="d-flex align-items-center gap-2">
                                         <a class="bai-icon-btn bai-chart-btn text-decoration-none"
                                            href="assessment-session-report.php?type=bai&patient_id=<?php echo $pid; ?>"
-                                           title="Session Progress Report (Pie Chart)"
+                                           title="Session Progress Report"
                                            aria-label="Session Progress Report">
                                             <i class="fa-solid fa-chart-pie"></i>
                                         </a>
-                                        <button type="button"
-                                                class="bai-icon-btn bai-delete-btn js-open-delete"
-                                                data-id="<?php echo $pid; ?>"
-                                                data-field="patient_id"
-                                                data-submit="delete_patient_responses"
-                                                data-msg="Delete all <?php echo $session_count; ?> BAI session<?php echo $session_count === 1 ? '' : 's'; ?> for <?php echo bai_rec_escape($patient_name); ?>?"
-                                                title="Delete All Sessions"
-                                                aria-label="Delete All Sessions">
-                                            <i class="bi bi-trash" aria-hidden="true"></i>
-                                        </button>
+                                        <?php if ($can_delete_records): ?>
+                                            <button type="button"
+                                                    class="bai-icon-btn bai-delete-btn js-open-delete"
+                                                    data-id="<?php echo $pid; ?>"
+                                                    data-field="patient_id"
+                                                    data-submit="delete_patient_responses"
+                                                    data-msg="Delete all <?php echo $session_count; ?> BAI session<?php echo $session_count === 1 ? '' : 's'; ?> for <?php echo bai_rec_escape($patient_name); ?>?"
+                                                    title="Delete All Sessions"
+                                                    aria-label="Delete All Sessions">
+                                                <i class="bi bi-trash" aria-hidden="true"></i>
+                                            </button>
+                                        <?php endif; ?>
                                     </div>
                                 </td>
                             </tr>
@@ -664,6 +662,7 @@ window.SESSIONS_MODAL = {
     title: 'BAI',
     ajaxUrl: 'bai-assessment-records.php',
     csrf: <?php echo json_encode($_SESSION['bai_records_csrf']); ?>,
+    canDelete: <?php echo $can_delete_records ? 'true' : 'false'; ?>,
     deleteField: 'delete_response_id',
     deleteSubmit: '',
     bulkMainField: 'patient_ids[]',

@@ -3,13 +3,10 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 ob_start();
-
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 3]);
 require 'config.php';
-
-if (!isset($_SESSION['user_login']) || ($_SESSION['role'] ?? 0) != 1) {
-    header('Location: login.php');
-    exit;
-}
+$current_user_id = (int) ($_SESSION['user_id'] ?? 0);
 
 $page_title = 'Dashboard - Vimhans Academic';
 $stats = [
@@ -1597,6 +1594,7 @@ require 'layout/base.php';
                             <small style="color:var(--cc-muted);font-size:11px;">Saved clinical responses</small>
                         </div>
                     </div>
+                    <?php if ($current_role === 1): ?>
                     <div class="cc-health-item">
                         <span class="cc-health-ic"><i class="bi bi-journal-text"></i></span>
                         <div>
@@ -1605,6 +1603,7 @@ require 'layout/base.php';
                             <small><a href="view-assessment-questions.php">Manage questions <i class="bi bi-arrow-up-right"></i></a></small>
                         </div>
                     </div>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>
@@ -1750,7 +1749,9 @@ require 'layout/base.php';
                     <a class="cc-launch-tile" href="ymrs-assessments.php"><i class="bi bi-speedometer2"></i> New YMRS</a>
                     <a class="cc-launch-tile" href="ace-iii-assessments.php"><i class="bi bi-cpu"></i> New ACE-III</a>
                     <a class="cc-launch-tile" href="assigned-assessments.php"><i class="bi bi-table"></i> All Records</a>
+                    <?php if ($current_role === 1): ?>
                     <a class="cc-launch-tile" href="view-assessment-questions.php"><i class="bi bi-journal-text"></i> Question Bank</a>
+                    <?php endif; ?>
                 </div>
             </aside>
         </div>

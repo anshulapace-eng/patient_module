@@ -2,17 +2,14 @@
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 3]);
 
 require 'config.php';
 require 'ymrs-assessment-items.php';
 require 'ymrs-assessment-schema.php';
 require 'assessment-demographics.php';
 require_once 'assessment-session.php';
-
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
-    header('Location: login.php');
-    exit;
-}
 
 function ymrs_score_escape($v)
 {
@@ -33,7 +30,7 @@ if ($id === false || $id < 1) {
     $load_error = 'Assessment records are unavailable.';
 } else {
     $stmt = $conn->prepare(
-        'SELECT y.id, y.session_number, y.assessment_date, y.total_score, y.score_data, y.clinical_notes, y.demographic_data,
+        'SELECT y.id, y.clinician_id, y.session_number, y.assessment_date, y.total_score, y.score_data, y.clinical_notes, y.demographic_data,
                 TRIM(CONCAT(COALESCE(u.first_name,"")," ",COALESCE(NULLIF(u.last_name,"."),""))) AS patient_name,
                 TRIM(CONCAT(COALESCE(c.first_name,"")," ",COALESCE(NULLIF(c.last_name,"."),""))) AS clinician_name
          FROM ymrs_assessments y

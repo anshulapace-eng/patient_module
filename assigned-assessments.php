@@ -1,18 +1,26 @@
 <?php
-if (session_status() === PHP_SESSION_NONE) session_start();
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
 ob_start();
+
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 3]);
+app_require_admin_for_delete_action('action', 'delete_assignment');
+$can_delete_assignments = app_can_delete_assessment_records();
+
 require 'config.php';
 require_once 'includes/toast-helper.php';
-
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
-    header('Location: login.php');
-    exit;
-}
 
 $page_title = 'Assigned Assessments - Vimhans Academic';
 
 if (!isset($_SESSION['assigned_csrf'])) {
     $_SESSION['assigned_csrf'] = bin2hex(random_bytes(32));
+}
+
+function assigned_esc($value): string
+{
+    return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 }
 
 // 1. Ensure required columns exist safely (works even if live DB schema is older)
@@ -52,26 +60,32 @@ if ($code_chk && $code_chk->num_rows > 0) {
     }
 }
 
-// Backfill missing tokens
+// Backfill missing tokens safely
 $missing_res = $conn->query("SELECT id FROM assigned_assessments WHERE access_token IS NULL OR access_token = ''");
 if ($missing_res && $missing_res->num_rows > 0) {
     $upd = $conn->prepare("UPDATE assigned_assessments SET access_token = ? WHERE id = ? LIMIT 1");
-    while ($m = $missing_res->fetch_assoc()) {
-        $tok = bin2hex(random_bytes(16));
-        $mid = (int) $m['id'];
-        $upd->bind_param('si', $tok, $mid);
-        $upd->execute();
+    if ($upd) {
+        while ($m = $missing_res->fetch_assoc()) {
+            $tok = bin2hex(random_bytes(16));
+            $mid = (int) $m['id'];
+            $upd->bind_param('si', $tok, $mid);
+            $upd->execute();
+        }
+        $upd->close();
     }
-    $upd->close();
 }
 
-// 2. Handle Delete / Revoke Assignment
+// 2. Handle Delete / Revoke Assignment (Admin Only — enforced by middleware above)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delete_assignment') {
-    $csrf = $_POST['csrf_token'] ?? '';
+    $csrf   = $_POST['csrf_token'] ?? '';
     $del_id = (int) ($_POST['assign_id'] ?? 0);
 
     if (is_string($csrf) && hash_equals($_SESSION['assigned_csrf'], $csrf) && $del_id > 0) {
-        $del_stmt = $conn->prepare("DELETE FROM assigned_assessments WHERE id = ? LIMIT 1");
+        $del_stmt = $conn->prepare(
+            "DELETE aa FROM assigned_assessments aa
+             INNER JOIN users u ON u.id = aa.patient_id AND u.role_id = 2 AND u.patient_id = " . (int) PATIENT_SCOPE_ID . "
+             WHERE aa.id = ?"
+        );
         if ($del_stmt) {
             $del_stmt->bind_param('i', $del_id);
             if ($del_stmt->execute() && $del_stmt->affected_rows > 0) {
@@ -80,6 +94,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delet
                 $_SESSION['error_msg'] = 'Record not found or already removed.';
             }
             $del_stmt->close();
+        } else {
+            $_SESSION['error_msg'] = 'Could not process delete request.';
         }
     } else {
         $_SESSION['error_msg'] = 'Invalid request. Please try again.';
@@ -88,7 +104,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delet
     exit;
 }
 
-function build_assigned_url(string $form_url, string $token): string {
+function build_assigned_url(string $form_url, string $token): string
+{
     $scheme   = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
     $host     = $_SERVER['HTTP_HOST'] ?? 'localhost';
     $base_dir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '')), '/');
@@ -111,7 +128,8 @@ if ($a_res) {
     }
 }
 
-// 4. Fetch Assigned Assessments (DESC order — latest on top)
+// 4. Fetch All Assigned Assessments (Admin & Doctor both see all records in scope)
+$scope  = (int) PATIENT_SCOPE_ID;
 $where  = [];
 $params = [];
 $types  = '';
@@ -135,7 +153,7 @@ $sql = "
            u.first_name, u.last_name, u.phone, u.email,
            a.title AS assessment_title, {$sql_code_col}, {$sql_form_url_col}
     FROM assigned_assessments aa
-    INNER JOIN users u ON u.id = aa.patient_id
+    INNER JOIN users u ON u.id = aa.patient_id AND u.role_id = 2 AND u.patient_id = {$scope}
     INNER JOIN assessments a ON a.id = aa.assessment_id
 ";
 if (!empty($where)) {
@@ -146,13 +164,16 @@ $sql .= ' ORDER BY aa.id DESC';
 $records = [];
 if (!empty($params)) {
     $stmt = $conn->prepare($sql);
-    $stmt->bind_param($types, ...$params);
-    $stmt->execute();
-    $res = $stmt->get_result();
-    while ($row = $res->fetch_assoc()) {
-        $records[] = $row;
+    if ($stmt) {
+        $stmt->bind_param($types, ...$params);
+        if ($stmt->execute()) {
+            $res = $stmt->get_result();
+            while ($row = $res->fetch_assoc()) {
+                $records[] = $row;
+            }
+        }
+        $stmt->close();
     }
-    $stmt->close();
 } else {
     $res = $conn->query($sql);
     if ($res) {
@@ -162,15 +183,17 @@ if (!empty($params)) {
     }
 }
 
-// Overall KPI counts
+// 5. Overall KPI counts (All records in PATIENT_SCOPE_ID for both Admin & Doctor)
 $kpi = ['total' => 0, 'pending' => 0, 'completed' => 0];
-$kpi_res = $conn->query("
+$kpi_sql = "
     SELECT COUNT(*) AS total,
-           SUM(CASE WHEN LOWER(status) = 'completed' THEN 1 ELSE 0 END) AS completed,
-           SUM(CASE WHEN LOWER(status) != 'completed' THEN 1 ELSE 0 END) AS pending
-    FROM assigned_assessments
-");
-if ($kpi_res && $k = $kpi_res->fetch_assoc()) {
+           SUM(CASE WHEN LOWER(aa.status) = 'completed' THEN 1 ELSE 0 END) AS completed,
+           SUM(CASE WHEN LOWER(aa.status) != 'completed' THEN 1 ELSE 0 END) AS pending
+    FROM assigned_assessments aa
+    INNER JOIN users u ON u.id = aa.patient_id AND u.role_id = 2 AND u.patient_id = {$scope}
+";
+$kpi_res = $conn->query($kpi_sql);
+if ($kpi_res && ($k = $kpi_res->fetch_assoc())) {
     $kpi['total']     = (int) ($k['total'] ?? 0);
     $kpi['pending']   = (int) ($k['pending'] ?? 0);
     $kpi['completed'] = (int) ($k['completed'] ?? 0);
@@ -182,8 +205,12 @@ unset($_SESSION['success_msg'], $_SESSION['error_msg']);
 
 require 'layout/base.php';
 
-if ($flash_success !== '') render_app_toast('success', $flash_success, '', 3500);
-if ($flash_error !== '')   render_app_toast('error', $flash_error, '', 4000);
+if ($flash_success !== '') {
+    render_app_toast('success', $flash_success, '', 3500);
+}
+if ($flash_error !== '') {
+    render_app_toast('error', $flash_error, '', 4000);
+}
 ?>
 
 <style>
@@ -320,8 +347,8 @@ if ($flash_error !== '')   render_app_toast('error', $flash_error, '', 4000);
                         <option value="0">All Assessments</option>
                         <?php foreach ($asmt_list as $a): ?>
                             <option value="<?php echo (int) $a['id']; ?>" <?php echo $filter_asmt === (int) $a['id'] ? 'selected' : ''; ?>>
-                                <?php echo htmlspecialchars($a['title']); ?>
-                                <?php echo !empty($a['code']) ? ' (' . htmlspecialchars($a['code']) . ')' : ''; ?>
+                                <?php echo assigned_esc($a['title']); ?>
+                                <?php echo !empty($a['code']) ? ' (' . assigned_esc($a['code']) . ')' : ''; ?>
                             </option>
                         <?php endforeach; ?>
                     </select>
@@ -359,7 +386,9 @@ if ($flash_error !== '')   render_app_toast('error', $flash_error, '', 4000);
                             <th class="text-center" style="width: 140px;">Assigned Date</th>
                             <th class="text-center" style="width: 105px;">Status</th>
                             <th>Assessment Link</th>
-                            <th class="text-center" style="width: 75px;">Action</th>
+                            <?php if ($can_delete_assignments): ?>
+                                <th class="text-center" style="width: 75px;">Action</th>
+                            <?php endif; ?>
                         </tr>
                     </thead>
                     <tbody>
@@ -376,19 +405,19 @@ if ($flash_error !== '')   render_app_toast('error', $flash_error, '', 4000);
                                 <td class="text-center fw-bold text-secondary"><?php echo $sr++; ?></td>
 
                                 <td>
-                                    <div class="fw-semibold text-dark"><?php echo htmlspecialchars($full_name); ?></div>
+                                    <div class="fw-semibold text-dark"><?php echo assigned_esc($full_name); ?></div>
                                     <div class="text-muted small">
-                                        <i class="bi bi-telephone me-1"></i><?php echo htmlspecialchars($r['phone'] ?? '-'); ?>
+                                        <i class="bi bi-telephone me-1"></i><?php echo assigned_esc($r['phone'] ?? '-'); ?>
                                         <?php if (!empty($r['email'])): ?>
-                                            <span class="ms-2"><i class="bi bi-envelope me-1"></i><?php echo htmlspecialchars($r['email']); ?></span>
+                                            <span class="ms-2"><i class="bi bi-envelope me-1"></i><?php echo assigned_esc($r['email']); ?></span>
                                         <?php endif; ?>
                                     </div>
                                 </td>
 
                                 <td>
-                                    <span class="fw-semibold text-dark"><?php echo htmlspecialchars($r['assessment_title']); ?></span>
+                                    <span class="fw-semibold text-dark"><?php echo assigned_esc($r['assessment_title']); ?></span>
                                     <?php if (!empty($r['assessment_code'])): ?>
-                                        <span class="badge-code ms-1"><?php echo htmlspecialchars($r['assessment_code']); ?></span>
+                                        <span class="badge-code ms-1"><?php echo assigned_esc($r['assessment_code']); ?></span>
                                     <?php endif; ?>
                                 </td>
 
@@ -413,29 +442,31 @@ if ($flash_error !== '')   render_app_toast('error', $flash_error, '', 4000);
                                         </div>
                                     <?php else: ?>
                                         <div class="d-flex align-items-center gap-1 flex-nowrap">
-                                            <input type="text" class="form-control form-control-sm link-preview-input" value="<?php echo htmlspecialchars($share_url); ?>" readonly onclick="this.select()">
-                                            <button type="button" class="btn btn-outline-secondary act-btn btn-copy-link" data-link="<?php echo htmlspecialchars($share_url); ?>" title="Copy Link">
+                                            <input type="text" class="form-control form-control-sm link-preview-input" value="<?php echo assigned_esc($share_url); ?>" readonly onclick="this.select()">
+                                            <button type="button" class="btn btn-outline-secondary act-btn btn-copy-link" data-link="<?php echo assigned_esc($share_url); ?>" title="Copy Link">
                                                 <i class="bi bi-clipboard"></i>
                                             </button>
-                                            <a href="<?php echo htmlspecialchars($share_url); ?>" target="_blank" class="btn btn-outline-primary act-btn" title="Open Link">
+                                            <a href="<?php echo assigned_esc($share_url); ?>" target="_blank" class="btn btn-outline-primary act-btn" title="Open Link">
                                                 <i class="bi bi-box-arrow-up-right"></i>
                                             </a>
-                                            <a href="<?php echo htmlspecialchars($wa_url); ?>" target="_blank" class="btn btn-outline-success act-btn" title="Share on WhatsApp">
+                                            <a href="<?php echo assigned_esc($wa_url); ?>" target="_blank" class="btn btn-outline-success act-btn" title="Share on WhatsApp">
                                                 <i class="bi bi-whatsapp"></i>
                                             </a>
                                         </div>
                                     <?php endif; ?>
                                 </td>
 
-                                <td class="text-center">
-                                    <button type="button"
-                                            class="btn btn-outline-danger act-btn btn-delete-assign"
-                                            data-id="<?php echo (int) $r['id']; ?>"
-                                            data-name="<?php echo htmlspecialchars($full_name . ' — ' . $r['assessment_title']); ?>"
-                                            title="Remove Assignment">
-                                        <i class="bi bi-trash"></i>
-                                    </button>
-                                </td>
+                                <?php if ($can_delete_assignments): ?>
+                                    <td class="text-center">
+                                        <button type="button"
+                                                class="btn btn-outline-danger act-btn btn-delete-assign"
+                                                data-id="<?php echo (int) $r['id']; ?>"
+                                                data-name="<?php echo assigned_esc($full_name . ' — ' . $r['assessment_title']); ?>"
+                                                title="Remove Assignment">
+                                            <i class="bi bi-trash"></i>
+                                        </button>
+                                    </td>
+                                <?php endif; ?>
                             </tr>
                         <?php endforeach; ?>
                     </tbody>
@@ -445,11 +476,12 @@ if ($flash_error !== '')   render_app_toast('error', $flash_error, '', 4000);
     </div>
 </div>
 
+<?php if ($can_delete_assignments): ?>
 <!-- Delete Confirmation Modal -->
 <div class="modal fade" id="deleteAssignModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-sm" style="max-width: 370px;">
         <form method="POST" class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
-            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['assigned_csrf']); ?>">
+            <input type="hidden" name="csrf_token" value="<?php echo assigned_esc($_SESSION['assigned_csrf']); ?>">
             <input type="hidden" name="action" value="delete_assignment">
             <input type="hidden" name="assign_id" id="deleteAssignId" value="">
 
@@ -467,6 +499,7 @@ if ($flash_error !== '')   render_app_toast('error', $flash_error, '', 4000);
         </form>
     </div>
 </div>
+<?php endif; ?>
 
 <?php require 'layout/footer.php'; ?>
 <script>
@@ -498,6 +531,7 @@ $(document).ready(function () {
         });
     });
 
+    <?php if ($can_delete_assignments): ?>
     // Delete Confirmation Modal
     const deleteModal = new bootstrap.Modal(document.getElementById('deleteAssignModal'));
     $(document).on('click', '.btn-delete-assign', function () {
@@ -505,6 +539,7 @@ $(document).ready(function () {
         $('#deleteAssignLabel').text($(this).data('name'));
         deleteModal.show();
     });
+    <?php endif; ?>
 });
 </script>
 <?php ob_end_flush(); ?>

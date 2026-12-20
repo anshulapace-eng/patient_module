@@ -4,13 +4,11 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 ob_start();
 
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 2, 3]);
+$current_user_id = (int) ($_SESSION['user_id'] ?? 0);
 require 'config.php';
 require_once 'assessment-session.php';
-
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
-    header('Location: login.php');
-    exit;
-}
 
 $page_title = 'All Assessment Records - Vimhans Academic';
 
@@ -52,13 +50,18 @@ if (isset($conn)) {
     if (!$beck_schema_ready) {
         $session_schema_error = 'Assessment session numbers could not be loaded. Please contact the system administrator.';
     }
-    $beck_sql = "SELECT ar.id, aa.assessment_id, ar.patient_id, ar.session_number, ar.assessment_date, ar.total_score, ar.status_text,
+    $beck_sql = "SELECT ar.id, aa.assessment_id, ar.patient_id, ar.session_number,
+                        COALESCE(NULLIF(ar.assessment_date, '0000-00-00'), DATE(aa.assigned_date)) AS assessment_date,
+                        ar.total_score, ar.status_text,
                         TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(NULLIF(p.last_name, '.'), ''))) AS patient_name,
                         p.phone, p.email
                  FROM assessment_responses ar
                  INNER JOIN assigned_assessments aa ON aa.id = ar.assignment_id AND aa.assessment_id IN (1, 2)
                  INNER JOIN users p ON p.id = ar.patient_id AND p.role_id = 2 AND p.patient_id = {$scope}
                  ORDER BY ar.id DESC";
+    if ($current_role === 2) {
+        $beck_sql = str_replace('ORDER BY ar.id DESC', 'WHERE ar.patient_id = ' . $current_user_id . ' ORDER BY ar.id DESC', $beck_sql);
+    }
     if ($beck_schema_ready && ($res = $conn->query($beck_sql))) {
         while ($row = $res->fetch_assoc()) {
             $is_bai = ((int) $row['assessment_id'] === 2);
@@ -75,6 +78,7 @@ if (isset($conn)) {
                 'date' => (string) ($row['assessment_date'] ?: ''),
                 'score_display' => $score . ' / 63',
                 'severity' => (string) ($row['status_text'] ?: 'Completed'),
+                'can_view_report' => true,
                 'report_url' => ($is_bai ? 'bai-assessment-score.php?id=' : 'bdi-assessment-score.php?id=') . (int) $row['id'],
             ];
             $scale_counts[$key]++;
@@ -96,6 +100,9 @@ if (isset($conn)) {
                      INNER JOIN users p ON p.id = b.patient_id AND p.role_id = 2 AND p.patient_id = {$scope}
                      LEFT JOIN users c ON c.id = b.clinician_id
                      ORDER BY b.id DESC";
+        if ($current_role === 2) {
+            $bprs_sql = str_replace('ORDER BY b.id DESC', 'WHERE b.patient_id = ' . $current_user_id . ' ORDER BY b.id DESC', $bprs_sql);
+        }
         if ($res = $conn->query($bprs_sql)) {
             while ($row = $res->fetch_assoc()) {
                 $score = (int) $row['total_score'];
@@ -110,6 +117,7 @@ if (isset($conn)) {
                     'date' => (string) ($row['assessment_date'] ?: ''),
                     'score_display' => $score . ' / 126',
                     'severity' => 'Completed',
+                    'can_view_report' => true,
                     'report_url' => 'bprs-assessment-score.php?id=' . (int) $row['id'],
                 ];
                 $scale_counts['bprs']++;
@@ -132,6 +140,9 @@ if (isset($conn)) {
                       INNER JOIN users p ON p.id = a.patient_id AND p.role_id = 2 AND p.patient_id = {$scope}
                       LEFT JOIN users c ON c.id = a.clinician_id
                       ORDER BY a.id DESC";
+        if ($current_role === 2) {
+            $panss_sql = str_replace('ORDER BY a.id DESC', 'WHERE a.patient_id = ' . $current_user_id . ' ORDER BY a.id DESC', $panss_sql);
+        }
         if ($res = $conn->query($panss_sql)) {
             while ($row = $res->fetch_assoc()) {
                 $total = (int) $row['positive_score'] + (int) $row['negative_score'] + (int) $row['general_score'];
@@ -147,6 +158,7 @@ if (isset($conn)) {
                     'date' => (string) ($row['assessment_date'] ?: ''),
                     'score_display' => $total . ' / 210',
                     'severity' => 'Composite: ' . ($comp > 0 ? '+' : '') . $comp,
+                    'can_view_report' => true,
                     'report_url' => 'panss-assessment-score.php?id=' . (int) $row['id'],
                 ];
                 $scale_counts['panss']++;
@@ -169,6 +181,9 @@ if (isset($conn)) {
                      INNER JOIN users p ON p.id = y.patient_id AND p.role_id = 2 AND p.patient_id = {$scope}
                      LEFT JOIN users c ON c.id = y.clinician_id
                      ORDER BY y.id DESC";
+        if ($current_role === 2) {
+            $ymrs_sql = str_replace('ORDER BY y.id DESC', 'WHERE y.patient_id = ' . $current_user_id . ' ORDER BY y.id DESC', $ymrs_sql);
+        }
         if ($res = $conn->query($ymrs_sql)) {
             while ($row = $res->fetch_assoc()) {
                 $score = (int) $row['total_score'];
@@ -184,6 +199,7 @@ if (isset($conn)) {
                     'date' => (string) ($row['assessment_date'] ?: ''),
                     'score_display' => $score . ' / 60',
                     'severity' => $sev,
+                    'can_view_report' => true,
                     'report_url' => 'ymrs-assessment-score.php?id=' . (int) $row['id'],
                 ];
                 $scale_counts['ymrs']++;
@@ -209,11 +225,17 @@ if (isset($conn)) {
                     INNER JOIN users p ON p.id = a.patient_id AND p.role_id = 2 AND p.patient_id = {$scope}
                     LEFT JOIN users c ON c.id = a.clinician_id
                     ORDER BY a.id DESC";
+        if ($current_role === 2) {
+            $ace_sql = str_replace('ORDER BY a.id DESC', 'WHERE a.patient_id = ' . $current_user_id . ' ORDER BY a.id DESC', $ace_sql);
+        }
         if ($res = $conn->query($ace_sql)) {
             while ($row = $res->fetch_assoc()) {
                 $score = (int) $row['total_score'];
-                $is_done = strtolower((string) ($row['status'] ?? '')) === 'success';
-                $sev = !$is_done ? 'Pending Scoring' : ($score >= 88 ? 'Normal Cognitive' : ($score >= 83 ? 'Borderline / MCI' : 'Abnormal Cognitive'));
+                $st_lower = strtolower(trim((string) ($row['status'] ?? '')));
+                $is_done = ($st_lower === 'success');
+                $sev = $st_lower === 'draft'
+                    ? 'Draft'
+                    : (!$is_done ? 'Pending Scoring' : ($score >= 88 ? 'Normal Cognitive' : ($score >= 83 ? 'Borderline / MCI' : 'Abnormal Cognitive')));
                 $all_records[] = [
                     'scale' => 'ace_iii',
                     'id' => (int) $row['id'],
@@ -225,6 +247,7 @@ if (isset($conn)) {
                     'date' => (string) ($row['assessment_date'] ?: ''),
                     'score_display' => $score . ' / 100',
                     'severity' => $sev,
+                    'can_view_report' => $is_done,
                     'report_url' => 'ace-iii-assessment-score.php?id=' . (int) $row['id'],
                 ];
                 $scale_counts['ace_iii']++;
@@ -1022,9 +1045,13 @@ require 'layout/base.php';
                                     <?php echo $rec['date'] ? date('d M Y', strtotime($rec['date'])) : '—'; ?>
                                 </td>
                                 <td style="text-align:right;">
-                                    <a class="ar-report-btn" href="<?php echo all_rec_e($rec['report_url']); ?>">
-                                        <i class="bi bi-file-earmark-bar-graph" aria-hidden="true"></i> View Report
-                                    </a>
+                                    <?php if (($rec['can_view_report'] ?? true) === true): ?>
+                                        <a class="ar-report-btn" href="<?php echo all_rec_e($rec['report_url']); ?>">
+                                            <i class="bi bi-file-earmark-bar-graph" aria-hidden="true"></i> View Report
+                                        </a>
+                                    <?php else: ?>
+                                        <span class="text-muted small">—</span>
+                                    <?php endif; ?>
                                 </td>
                             </tr>
                         <?php endforeach; ?>

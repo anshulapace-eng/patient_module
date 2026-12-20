@@ -2,15 +2,12 @@
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 3]);
 
 require 'config.php';
 require 'assessment-demographics.php';
 require_once 'assessment-session.php';
-
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
-    header('Location: login.php');
-    exit;
-}
 
 function bprs_score_escape($value)
 {
@@ -63,7 +60,7 @@ if ($assessment_id === false || $assessment_id < 1) {
     $load_error = 'Assessment session number could not be loaded.';
 } else {
     $stmt = $conn->prepare(
-        'SELECT b.id, b.session_number, b.assessment_date, b.total_score, b.score_data, b.clinical_notes, b.demographic_data,
+        'SELECT b.id, b.clinician_id, b.session_number, b.assessment_date, b.total_score, b.score_data, b.clinical_notes, b.demographic_data,
                 TRIM(CONCAT(COALESCE(p.first_name, \'\'), \' \', COALESCE(NULLIF(p.last_name, \'.\'), \'\'))) AS patient_name,
                 TRIM(CONCAT(COALESCE(c.first_name, \'\'), \' \', COALESCE(NULLIF(c.last_name, \'.\'), \'\'))) AS clinician_name
          FROM bprs_assessments b

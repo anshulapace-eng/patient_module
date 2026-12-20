@@ -6,9 +6,11 @@ ob_start();
 
 require 'config.php';
 require 'ace-iii-assessment-schema.php';
+require_once 'assessment-session.php';
 require 'assessment-demographics.php';
 require_once 'assessment-token.php';
 require_once 'includes/toast-helper.php';
+require_once __DIR__ . '/includes/auth-middleware.php';
 
 $assessment_token = is_string($_GET['token'] ?? null) ? trim($_GET['token']) : '';
 $token_assignment = null;
@@ -24,31 +26,21 @@ if ($is_token_mode) {
     assessment_token_prevent_caching();
 }
 
-$current_role = (int) ($_SESSION['role'] ?? 0);
+$current_role = app_current_role_id();
 $is_admin = $current_role === 1;
 $is_patient = $current_role === 2 || $is_token_mode;
-$show_score_inputs = $is_admin;
+// Fix: Token mode mein admin/doctor ke browser mein bhi score inputs hide rahenge
+$show_score_inputs = !$is_token_mode && in_array($current_role, [1, 3], true);
 $edit_record_id = isset($_GET['edit_id']) ? (int) $_GET['edit_id'] : 0;
 $existing_record = null;
 $error_msg = '';
 $success_msg = '';
 $redirect_url = '';
 
-if (!$is_token_mode && (!isset($_SESSION['user_login']) || !in_array($current_role, [1, 2], true))) {
-    if (
-        $_SERVER['REQUEST_METHOD'] === 'POST' &&
-        (isset($_POST['autosave_ace_iii']) || strtolower($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'xmlhttprequest')
-    ) {
-        while (ob_get_level() > 0) {
-            ob_end_clean();
-        }
-        header('Content-Type: application/json; charset=utf-8');
-        http_response_code(401);
-        echo json_encode(['ok' => false, 'message' => 'Session expired. Please login again.']);
-        exit;
-    }
-    header('Location: login.php');
-    exit;
+if (!$is_token_mode) {
+    $is_ajax_request = $_SERVER['REQUEST_METHOD'] === 'POST'
+        && (isset($_POST['autosave_ace_iii']) || strtolower($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'xmlhttprequest');
+    app_require_roles([1, 2, 3], $is_ajax_request, ['ok' => false, 'message' => 'Session expired. Please login again.']);
 }
 
 if (!isset($_SESSION['ace_iii_csrf_token'])) {
@@ -66,7 +58,12 @@ if ($edit_record_id > 0) {
         $existing_result = $existing_stmt->get_result();
         if ($existing_result && $existing_result->num_rows > 0) {
             $existing_record = $existing_result->fetch_assoc();
-            if (!$is_admin && (int) $existing_record['patient_id'] !== (int) ($_SESSION['user_id'] ?? 0)) {
+            $current_user_id = (int) ($_SESSION['user_id'] ?? 0);
+            // Fix: Role 1 (Admin) & Role 3 (Doctor) can edit/score records; Role 2 (Patient) only own
+            $has_record_access = $is_admin
+                || $current_role === 3
+                || ($current_role === 2 && (int) $existing_record['patient_id'] === $current_user_id);
+            if (!$has_record_access) {
                 $existing_record = null;
                 $edit_record_id = 0;
                 $error_msg = 'You do not have access to edit this record.';
@@ -162,7 +159,11 @@ if ($is_token_mode) {
     $patient_id = (int) $token_assignment['patient_id'];
 } elseif ($is_patient) {
     $patient_id = (int) ($_SESSION['user_id'] ?? 0);
+} elseif ($existing_record && empty($_POST)) {
+    // Fix: Edit mode mein patient_id pehle set karo taaki session_number_preview sahi aaye
+    $patient_id = (int) $existing_record['patient_id'];
 }
+
 $session_number_preview = $existing_record && (int) ($existing_record['patient_id'] ?? 0) === $patient_id
     ? (int) ($existing_record['session_number'] ?? 0)
     : assessment_session_next_number($conn, 'ace_iii_assessments', $patient_id);
@@ -265,7 +266,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['autosave_ace_iii'])) 
         'visuospatial' => 0,
     ];
 
-    if ($is_admin) {
+    if ($show_score_inputs) {
         foreach ($score_fields as $section => $fields) {
             foreach ($fields as $field => $maximum) {
                 $raw_score = $submitted_scores[$field] ?? null;
@@ -307,14 +308,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['autosave_ace_iii'])) 
     }
 
     $draft_total = array_sum($draft_totals);
-    $draft_clinician = $is_admin ? (int) ($_SESSION['user_id'] ?? 0) : 0;
+    $draft_clinician = $show_score_inputs ? (int) ($_SESSION['user_id'] ?? 0) : 0;
     $draft_id_input = $_POST['draft_record_id'] ?? 0;
     $draft_id = filter_var($draft_id_input, FILTER_VALIDATE_INT);
     $draft_id = ($draft_id === false || $draft_id < 1) ? 0 : (int) $draft_id;
     $draft_status = 'Draft';
 
     if ($draft_id > 0) {
-        $check_draft = $conn->prepare('SELECT patient_id, status FROM ace_iii_assessments WHERE id = ? LIMIT 1');
+        $check_draft = $conn->prepare('SELECT patient_id, clinician_id, status FROM ace_iii_assessments WHERE id = ? LIMIT 1');
         if ($check_draft) {
             $check_draft->bind_param('i', $draft_id);
             $check_draft->execute();
@@ -597,14 +598,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ace_iii']) && 
         } else {
             $current_user_id = $is_token_mode ? $patient_id : (int) ($_SESSION['user_id'] ?? 0);
             $status_value = $show_score_inputs ? 'Success' : 'Pending';
-            $clinician_id = $show_score_inputs ? $current_user_id : 0;
+            $clinician_id = $show_score_inputs ? (int) ($_SESSION['user_id'] ?? 0) : 0;
 
             $posted_draft_id = filter_var($_POST['draft_record_id'] ?? 0, FILTER_VALIDATE_INT);
             $posted_draft_id = ($posted_draft_id === false || $posted_draft_id < 1) ? 0 : (int) $posted_draft_id;
             $target_record_id = ($edit_record_id > 0 && $existing_record) ? $edit_record_id : $posted_draft_id;
 
             if ($target_record_id > 0 && !$existing_record) {
-                $verify_stmt = $conn->prepare('SELECT patient_id FROM ace_iii_assessments WHERE id = ? LIMIT 1');
+                $verify_stmt = $conn->prepare('SELECT patient_id, clinician_id FROM ace_iii_assessments WHERE id = ? LIMIT 1');
                 if ($verify_stmt) {
                     $verify_stmt->bind_param('i', $target_record_id);
                     $verify_stmt->execute();

@@ -4,14 +4,15 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 ob_start();
 
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 2, 3]);
+$current_user_id = (int) ($_SESSION['user_id'] ?? 0);
+$can_delete_records = app_can_delete_assessment_records();
+app_require_admin_for_delete_post(['delete_assessment', 'delete_patient_assessments', 'bulk_delete_patients', 'bulk_delete_sessions']);
+
 require 'config.php';
 require 'ymrs-assessment-schema.php';
 require_once 'assessment-session.php';
-
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
-    header('Location: login.php');
-    exit;
-}
 
 $page_title = 'YMRS Assessment Records - Vimhans Academic';
 $records = [];
@@ -45,6 +46,15 @@ function ymrs_get_initials($name)
     return $initials !== '' ? $initials : 'PT';
 }
 
+function ymrs_format_date($date)
+{
+    $d = trim((string) $date);
+    if ($d === '' || $d === '0000-00-00' || strtotime($d) === false) {
+        return '—';
+    }
+    return date('d M Y', strtotime($d));
+}
+
 function ymrs_severity_info($score)
 {
     $sc = (int) $score;
@@ -71,6 +81,9 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
     header('Cache-Control: no-store, no-cache, must-revalidate');
 
     $ajax_pid = filter_var($_GET['patient_id'] ?? null, FILTER_VALIDATE_INT);
+    if ($current_role === 2) {
+        $ajax_pid = $current_user_id;
+    }
     if (!$ymrs_schema_ready || $ajax_pid === false || $ajax_pid < 1) {
         echo json_encode(['status' => 'error', 'rows' => []]);
         exit;
@@ -103,10 +116,11 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
                     'id'           => (int) $r['id'],
                     'session_text' => $sess_label,
                     'session'      => '<strong>' . ymrs_records_escape($sess_label) . '</strong>',
-                    'date'         => !empty($r['assessment_date']) ? date('d M Y', strtotime($r['assessment_date'])) : '—',
+                    'date'         => ymrs_format_date($r['assessment_date'] ?? ''),
                     'total'        => '<span class="badge bg-dark">' . $sc . ' / 60</span>',
                     'severity'     => '<span class="badge ' . $sev_badge . '">' . ymrs_records_escape($sev_label) . '</span>',
                     'clinician'    => ymrs_records_escape($clinician_name),
+                    'can_delete'   => $can_delete_records,
                 ];
             }
         }
@@ -129,6 +143,7 @@ if (
     )
 ) {
     $posted_token = $_POST['csrf_token'] ?? '';
+    $self_url = basename($_SERVER['PHP_SELF']);
 
     if (!is_string($posted_token) || !hash_equals($_SESSION['ymrs_csrf_token'], $posted_token)) {
         $action_error = 'Your session token expired. Please try again.';
@@ -152,7 +167,7 @@ if (
                     $delete_stmt->close();
                     $_SESSION['ymrs_action_success'] = 'YMRS session record deleted successfully.';
                     $_SESSION['ymrs_csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: ' . $_SERVER['PHP_SELF']);
+                    header('Location: ' . $self_url);
                     exit;
                 }
                 $delete_stmt->close();
@@ -178,7 +193,7 @@ if (
                     $delete_stmt->close();
                     $_SESSION['ymrs_action_success'] = $deleted_count . ' YMRS session record' . ($deleted_count === 1 ? '' : 's') . ' deleted successfully.';
                     $_SESSION['ymrs_csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: ' . $_SERVER['PHP_SELF']);
+                    header('Location: ' . $self_url);
                     exit;
                 }
                 $delete_stmt->close();
@@ -208,7 +223,7 @@ if (
                     $stmt->close();
                     $_SESSION['ymrs_action_success'] = $deleted_count . ' YMRS session record' . ($deleted_count === 1 ? '' : 's') . ' deleted successfully.';
                     $_SESSION['ymrs_csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: ' . $_SERVER['PHP_SELF']);
+                    header('Location: ' . $self_url);
                     exit;
                 }
                 $stmt->close();
@@ -238,7 +253,7 @@ if (
                     $stmt->close();
                     $_SESSION['ymrs_action_success'] = $deleted_count . ' YMRS session record' . ($deleted_count === 1 ? '' : 's') . ' deleted successfully.';
                     $_SESSION['ymrs_csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: ' . $_SERVER['PHP_SELF']);
+                    header('Location: ' . $self_url);
                     exit;
                 }
                 $stmt->close();
@@ -269,6 +284,9 @@ if (!$ymrs_schema_ready) {
             INNER JOIN users u ON u.id = y.patient_id AND u.role_id = 2 AND u.patient_id = " . PATIENT_SCOPE_ID . "
             LEFT JOIN users c ON c.id = y.clinician_id
             ORDER BY y.assessment_date DESC, y.id DESC";
+    if ($current_role === 2) {
+        $sql = str_replace('ORDER BY y.assessment_date DESC, y.id DESC', 'WHERE y.patient_id = ' . $current_user_id . ' ORDER BY y.assessment_date DESC, y.id DESC', $sql);
+    }
     $res = $conn->query($sql);
     if ($res) {
         while ($r = $res->fetch_assoc()) {
@@ -538,7 +556,7 @@ require 'layout/base.php';
                 <div>
                     <div class="kpi-label">Remission / Elevated</div>
                     <div class="kpi-value"><?php echo $normal_count; ?> <small>/ <?php echo $elevated_count; ?></small></div>
-                    <div class="kpi-sub">Normal (&lt;13) vs Mod/Sev (≥20)</div>
+                    <div class="kpi-sub">Normal (&lt;13) vs Mod/Sev (&ge;20)</div>
                 </div>
                 <div class="kpi-icon-box kpi-icon-rose"><i class="fa-solid fa-heart-pulse"></i></div>
             </div>
@@ -549,9 +567,11 @@ require 'layout/base.php';
             <div class="ymrs-panel-head">
                 <h2 id="ymrs-records-title">Patient Assessment Directory</h2>
                 <div class="d-flex align-items-center gap-2">
-                    <button type="button" id="mainBulkDeleteBtn" class="btn btn-sm btn-danger d-none">
-                        <i class="bi bi-trash me-1"></i> Delete Selected (<span id="mainSelectedCount">0</span>)
-                    </button>
+                    <?php if ($can_delete_records): ?>
+                        <button type="button" id="mainBulkDeleteBtn" class="btn btn-sm btn-danger d-none">
+                            <i class="bi bi-trash me-1"></i> Delete Selected (<span id="mainSelectedCount">0</span>)
+                        </button>
+                    <?php endif; ?>
                     <span class="records-count-pill">
                         <?php echo $total_patients_count; ?> Patient<?php echo $total_patients_count === 1 ? '' : 's'; ?>
                         &middot;
@@ -569,9 +589,11 @@ require 'layout/base.php';
                     <table id="ymrsRecordsTable" class="ymrs-table custom-datatable">
                         <thead>
                             <tr>
-                                <th class="no-sort text-center" style="width: 34px;">
-                                    <input type="checkbox" class="form-check-input js-main-select-all" aria-label="Select all patients">
-                                </th>
+                                <?php if ($can_delete_records): ?>
+                                    <th class="no-sort text-center" style="width: 34px;">
+                                        <input type="checkbox" class="form-check-input js-main-select-all" aria-label="Select all patients">
+                                    </th>
+                                <?php endif; ?>
                                 <th>Patient</th>
                                 <th>Latest Date</th>
                                 <th>Sessions</th>
@@ -589,6 +611,8 @@ require 'layout/base.php';
                                 $patient_name = $group['patient_name'];
                                 $initials = ymrs_get_initials($patient_name);
                                 $clinician_name = trim((string) $latest['clinician_name']) ?: 'Unknown clinician';
+                                $latest_date_raw = (string) ($latest['assessment_date'] ?? '');
+                                $latest_date_display = ymrs_format_date($latest_date_raw);
 
                                 $latest_total = (int) $group['latest_total'];
                                 $prev_total = $group['prev_total'];
@@ -609,18 +633,20 @@ require 'layout/base.php';
                                 }
                                 ?>
                                 <tr>
-                                    <td class="text-center">
-                                        <input type="checkbox" class="form-check-input js-main-row-check" value="<?php echo $pid; ?>" aria-label="Select <?php echo ymrs_records_escape($patient_name); ?>">
-                                    </td>
+                                    <?php if ($can_delete_records): ?>
+                                        <td class="text-center">
+                                            <input type="checkbox" class="form-check-input js-main-row-check" value="<?php echo $pid; ?>" aria-label="Select <?php echo ymrs_records_escape($patient_name); ?>">
+                                        </td>
+                                    <?php endif; ?>
                                     <td>
                                         <div class="patient-identity">
                                             <span class="patient-avatar" aria-hidden="true"><?php echo ymrs_records_escape($initials); ?></span>
                                             <span class="ymrs-patient-name"><?php echo ymrs_records_escape($patient_name); ?></span>
                                         </div>
                                     </td>
-                                    <td class="ymrs-date-cell" data-order="<?php echo ymrs_records_escape($latest['assessment_date']); ?>">
+                                    <td class="ymrs-date-cell" data-order="<?php echo ymrs_records_escape($latest_date_raw); ?>">
                                         <i class="fa-regular fa-calendar me-1 text-muted"></i>
-                                        <?php echo ymrs_records_escape(date('d M Y', strtotime($latest['assessment_date']))); ?>
+                                        <?php echo ymrs_records_escape($latest_date_display); ?>
                                     </td>
                                     <td data-order="<?php echo $session_count; ?>">
                                         <button type="button"
@@ -652,20 +678,22 @@ require 'layout/base.php';
                                         <div class="d-flex align-items-center gap-2">
                                             <a class="ymrs-icon-btn ymrs-chart-btn text-decoration-none"
                                                href="assessment-session-report.php?type=ymrs&patient_id=<?php echo $pid; ?>"
-                                               title="Session Progress Report (Pie Chart)"
+                                               title="Session Progress Report"
                                                aria-label="Session Progress Report">
                                                 <i class="fa-solid fa-chart-pie"></i>
                                             </a>
-                                            <button type="button"
-                                                    class="ymrs-icon-btn ymrs-delete-btn js-open-delete"
-                                                    data-id="<?php echo $pid; ?>"
-                                                    data-field="patient_id"
-                                                    data-submit="delete_patient_assessments"
-                                                    data-msg="Delete all <?php echo $session_count; ?> YMRS session<?php echo $session_count === 1 ? '' : 's'; ?> for <?php echo ymrs_records_escape($patient_name); ?>?"
-                                                    title="Delete All Sessions"
-                                                    aria-label="Delete All Sessions">
-                                                <i class="bi bi-trash" aria-hidden="true"></i>
-                                            </button>
+                                            <?php if ($can_delete_records): ?>
+                                                <button type="button"
+                                                        class="ymrs-icon-btn ymrs-delete-btn js-open-delete"
+                                                        data-id="<?php echo $pid; ?>"
+                                                        data-field="patient_id"
+                                                        data-submit="delete_patient_assessments"
+                                                        data-msg="Delete all <?php echo $session_count; ?> YMRS session<?php echo $session_count === 1 ? '' : 's'; ?> for <?php echo ymrs_records_escape($patient_name); ?>?"
+                                                        title="Delete All Sessions"
+                                                        aria-label="Delete All Sessions">
+                                                    <i class="bi bi-trash" aria-hidden="true"></i>
+                                                </button>
+                                            <?php endif; ?>
                                         </div>
                                     </td>
                                 </tr>
@@ -694,6 +722,7 @@ window.SESSIONS_MODAL = {
     title: 'YMRS',
     ajaxUrl: 'ymrs-assessment-records.php',
     csrf: <?php echo json_encode($_SESSION['ymrs_csrf_token']); ?>,
+    canDelete: <?php echo $can_delete_records ? 'true' : 'false'; ?>,
     deleteField: 'assessment_id',
     deleteSubmit: 'delete_assessment',
     bulkMainField: 'patient_ids[]',
@@ -715,4 +744,5 @@ window.SESSIONS_MODAL = {
 <?php
 require 'partials/sessions-modal.php';
 require 'layout/footer.php';
+ob_end_flush();
 ?>

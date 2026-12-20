@@ -1,12 +1,8 @@
 <?php
 session_start();
 header('Content-Type: application/json; charset=UTF-8');
-
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
-    http_response_code(403);
-    echo json_encode(['success' => false, 'message' => 'Unauthorized']);
-    exit;
-}
+require_once __DIR__ . '/includes/auth-middleware.php';
+app_require_roles([1,3], true);
 
 require 'config.php';
 require 'assessment-demographics.php';

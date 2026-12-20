@@ -69,6 +69,8 @@
     /* Scrollable Navigation Area */
     .admin-sidebar .sidebar-nav {
         flex: 1;
+        align-content: start;
+        grid-auto-rows: max-content;
         overflow-y: auto;
         overflow-x: hidden;
         padding: 14px 12px 24px;
@@ -234,9 +236,10 @@
     }
 </style>
 
+<?php $user_role = (int) ($_SESSION['role'] ?? 0); ?>
 <aside class="admin-sidebar" id="adminSidebar" aria-label="Main navigation">
     <div class="sidebar-header">
-        <a class="brand-mark" href="dashboard.php" aria-label="Vimhans Academic dashboard">
+        <a class="brand-mark" href="<?= $user_role === 3 ? 'assign-assessments.php' : ($user_role === 2 ? 'public-assessment-form.php' : 'dashboard.php'); ?>" aria-label="Vimhans Academic home">
             <span class="sidebar-logo-wrap">
                 <img src="assets/image/vim_blue.png" alt="Logo">
             </span>
@@ -250,7 +253,6 @@
     <nav class="sidebar-nav" id="sidebarAccordion">
         <?php
         $current_page = basename($_SERVER['PHP_SELF']);
-        $user_role = (int) ($_SESSION['role'] ?? 0);
         $report_aid = isset($_GET['assessment_id']) ? (int) $_GET['assessment_id'] : 0;
 
         $is_patient_portal_active = in_array($current_page, [
@@ -315,12 +317,12 @@
 
         <div class="sidebar-section-label">Overview</div>
 
-        <a class="nav-link <?= $current_page === 'dashboard.php' ? 'active' : ''; ?>" href="dashboard.php" <?= $current_page === 'dashboard.php' ? 'aria-current="page"' : ''; ?>>
-            <span class="nav-icon"><i class="bi bi-speedometer2" aria-hidden="true"></i></span>
-            <span class="nav-text">Dashboard</span>
+        <a class="nav-link <?= (($user_role === 2 && $current_page === 'public-assessment-form.php') || (in_array($user_role, [1, 3], true) && $current_page === 'dashboard.php')) ? 'active' : ''; ?>" href="<?= $user_role === 2 ? 'public-assessment-form.php' : 'dashboard.php'; ?>" <?= (($user_role === 2 && $current_page === 'public-assessment-form.php') || (in_array($user_role, [1, 3], true) && $current_page === 'dashboard.php')) ? 'aria-current="page"' : ''; ?>>
+            <span class="nav-icon"><i class="bi <?= $user_role === 2 ? 'bi-clipboard2-pulse' : 'bi-speedometer2'; ?>" aria-hidden="true"></i></span>
+            <span class="nav-text"><?= $user_role === 2 ? 'My Assessments' : 'Dashboard'; ?></span>
         </a>
 
-        <?php if ($user_role === 1): ?>
+        <?php if (in_array($user_role, [1, 3], true)): ?>
             <a class="nav-link <?= $current_page === 'all-assessment-records.php' ? 'active' : ''; ?>" href="all-assessment-records.php" <?= $current_page === 'all-assessment-records.php' ? 'aria-current="page"' : ''; ?>>
                 <span class="nav-icon"><i class="bi bi-collection" aria-hidden="true"></i></span>
                 <span class="nav-text">All Records</span>
@@ -354,7 +356,9 @@
                     </li>
                 </ul>
             </div>
+            <?php endif; ?>
 
+            <?php if (in_array($user_role, [1, 3], true)): ?>
             <div class="sidebar-section-label">Clinical Scales</div>
 
             <!-- PANSS -->
@@ -502,8 +506,10 @@
                 <i class="bi bi-box-arrow-up-right nav-arrow" aria-hidden="true"></i>
             </a>
 
-            <div class="sidebar-section-label">Management</div>
+        <?php endif; ?>
 
+        <?php if (in_array($user_role, [1], true)): ?>
+            <div class="sidebar-section-label">Management</div>
             <!-- Question Bank -->
             <a class="nav-link <?= $is_question_bank_active ? 'active' : ''; ?>" data-bs-toggle="collapse" href="#questionBankCollapse" role="button" aria-expanded="<?= $is_question_bank_active ? 'true' : 'false'; ?>" aria-controls="questionBankCollapse">
                 <span class="nav-icon"><i class="bi bi-journal-text" aria-hidden="true"></i></span>
@@ -518,18 +524,18 @@
                             <span class="nav-text">Create Assessment</span>
                         </a>
                     </li>
-                    <!-- <li class="nav-item">
+                    <li class="nav-item">
                         <a class="nav-link <?= $current_page === 'add-assessment-questions.php' ? 'active' : ''; ?>" href="add-assessment-questions.php">
                             <span class="nav-icon"><i class="bi bi-plus-square" aria-hidden="true"></i></span>
                             <span class="nav-text">Add Questions</span>
                         </a>
-                    </li> -->
-                    <!-- <li class="nav-item">
+                    </li>
+                    <li class="nav-item">
                         <a class="nav-link <?= $current_page === 'view-assessment-questions.php' ? 'active' : ''; ?>" href="view-assessment-questions.php">
                             <span class="nav-icon"><i class="bi bi-list-check" aria-hidden="true"></i></span>
                             <span class="nav-text">Manage Questions</span>
                         </a>
-                    </li> -->
+                    </li>
                 </ul>
             </div>
         <?php endif; ?>

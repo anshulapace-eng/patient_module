@@ -22,9 +22,9 @@ if ($is_token_mode) {
     assessment_token_prevent_caching();
 }
 
-if (!$is_token_mode && (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1)) {
-    header('Location: login.php');
-    exit;
+if (!$is_token_mode) {
+    require_once __DIR__ . '/includes/auth-middleware.php';
+    app_require_roles([1, 3]);
 }
 
 $page_title = 'BDI Assessment - Vimhans Academic';

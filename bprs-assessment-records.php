@@ -4,13 +4,14 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 ob_start();
 
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 2, 3]);
+$current_user_id = (int) ($_SESSION['user_id'] ?? 0);
+$can_delete_records = app_can_delete_assessment_records();
+app_require_admin_for_delete_post(['delete_assessment', 'delete_patient_assessments', 'bulk_delete_patients', 'bulk_delete_sessions']);
+
 require 'config.php';
 require_once 'assessment-session.php';
-
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
-    header('Location: login.php');
-    exit;
-}
 
 $page_title = 'BPRS Assessment Records - Vimhans Academic';
 $records = [];
@@ -70,6 +71,9 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
     header('Cache-Control: no-store, no-cache, must-revalidate');
 
     $ajax_pid = filter_var($_GET['patient_id'] ?? null, FILTER_VALIDATE_INT);
+    if ($current_role === 2) {
+        $ajax_pid = $current_user_id;
+    }
     if (!$session_schema_ready || $ajax_pid === false || $ajax_pid < 1) {
         echo json_encode(['status' => 'error', 'rows' => []]);
         exit;
@@ -109,6 +113,7 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
                     'filled_by'    => $filled_by === 'patient'
                         ? '<span class="badge bg-success-subtle text-success"><i class="fa-solid fa-user me-1"></i>Patient</span>'
                         : '<span class="badge bg-primary-subtle text-primary"><i class="fa-solid fa-user-doctor me-1"></i>Clinician</span>',
+                    'can_delete'   => $can_delete_records,
                 ];
             }
         }
@@ -131,6 +136,7 @@ if (
     )
 ) {
     $posted_token = $_POST['csrf_token'] ?? '';
+    $self_url = basename($_SERVER['PHP_SELF']);
 
     if (!is_string($posted_token) || !hash_equals($_SESSION['bprs_csrf_token'], $posted_token)) {
         $action_error = 'Your session token expired. Please try again.';
@@ -154,7 +160,7 @@ if (
                     $delete_stmt->close();
                     $_SESSION['bprs_action_success'] = 'BPRS session record deleted successfully.';
                     $_SESSION['bprs_csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: ' . $_SERVER['PHP_SELF']);
+                    header('Location: ' . $self_url);
                     exit;
                 }
                 $delete_stmt->close();
@@ -180,7 +186,7 @@ if (
                     $delete_stmt->close();
                     $_SESSION['bprs_action_success'] = $deleted_count . ' BPRS session record' . ($deleted_count === 1 ? '' : 's') . ' deleted successfully.';
                     $_SESSION['bprs_csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: ' . $_SERVER['PHP_SELF']);
+                    header('Location: ' . $self_url);
                     exit;
                 }
                 $delete_stmt->close();
@@ -210,7 +216,7 @@ if (
                     $stmt->close();
                     $_SESSION['bprs_action_success'] = $deleted_count . ' BPRS session record' . ($deleted_count === 1 ? '' : 's') . ' deleted successfully.';
                     $_SESSION['bprs_csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: ' . $_SERVER['PHP_SELF']);
+                    header('Location: ' . $self_url);
                     exit;
                 }
                 $stmt->close();
@@ -240,7 +246,7 @@ if (
                     $stmt->close();
                     $_SESSION['bprs_action_success'] = $deleted_count . ' BPRS session record' . ($deleted_count === 1 ? '' : 's') . ' deleted successfully.';
                     $_SESSION['bprs_csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: ' . $_SERVER['PHP_SELF']);
+                    header('Location: ' . $self_url);
                     exit;
                 }
                 $stmt->close();
@@ -275,6 +281,10 @@ if (!$session_schema_ready) {
         LEFT JOIN users c ON c.id = b.clinician_id
         ORDER BY b.assessment_date DESC, b.id DESC";
 
+    if ($current_role === 2) {
+        $records_query = str_replace('ORDER BY b.assessment_date DESC, b.id DESC', 'WHERE b.patient_id = ' . $current_user_id . ' ORDER BY b.assessment_date DESC, b.id DESC', $records_query);
+    }
+
     $records_result = $conn->query($records_query);
     if ($records_result) {
         while ($record = $records_result->fetch_assoc()) {
@@ -296,14 +306,10 @@ if (!$session_schema_ready) {
                     'patient_name'  => $patient_name,
                     'latest'        => $record,
                     'latest_total'  => $total_score,
-                    'prev_total'    => null,
                     'session_count' => 1,
                     'score_sum'     => $total_score,
                 ];
             } else {
-                if ($grouped_patients[$pid]['prev_total'] === null) {
-                    $grouped_patients[$pid]['prev_total'] = $total_score;
-                }
                 $grouped_patients[$pid]['session_count']++;
                 $grouped_patients[$pid]['score_sum'] += $total_score;
             }
@@ -433,19 +439,13 @@ require 'layout/base.php';
     .bprs-patient-name { display: block; color: var(--br-text); font-weight: 600; font-size: 13px; white-space: nowrap; }
     .bprs-date-cell, .bprs-clinician-cell { font-weight: 500; color: #334155; white-space: nowrap; }
 
-    /* Compact Score + Trend + Combined Meta */
+    /* Compact Score Summary */
     .score-summary-cell { min-width: 155px; }
     .score-summary-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
     .score-total-num { font-size: 12.5px; font-weight: 700; color: var(--br-text); white-space: nowrap; }
     .score-total-num span { font-size: 10.5px; font-weight: 500; color: #94a3b8; }
-    .trend-pill { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 700; white-space: nowrap; }
-    .trend-down { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
-    .trend-up { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
-    .trend-flat { background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }
     .mini-score-track { height: 5px; border-radius: 999px; background: #edf2f7; overflow: hidden; }
     .mini-score-fill { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #0f766e, #14b8a6); }
-    .score-meta-line { margin-top: 3px; font-size: 10.5px; color: #64748b; white-space: nowrap; }
-    .score-meta-line strong { color: #334155; font-weight: 600; }
 
     /* Filled By Badges */
     .filled-by-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500; white-space: nowrap; }
@@ -557,9 +557,11 @@ require 'layout/base.php';
             <div class="bprs-panel-head">
                 <h2 id="bprs-records-title">Patient Assessment Directory</h2>
                 <div class="d-flex align-items-center gap-2">
-                    <button type="button" id="mainBulkDeleteBtn" class="btn btn-sm btn-danger d-none">
-                        <i class="bi bi-trash me-1"></i> Delete Selected (<span id="mainSelectedCount">0</span>)
-                    </button>
+                    <?php if ($can_delete_records): ?>
+                        <button type="button" id="mainBulkDeleteBtn" class="btn btn-sm btn-danger d-none">
+                            <i class="bi bi-trash me-1"></i> Delete Selected (<span id="mainSelectedCount">0</span>)
+                        </button>
+                    <?php endif; ?>
                     <span class="records-count-pill">
                         <?php echo $total_patients_count; ?> Patient<?php echo $total_patients_count === 1 ? '' : 's'; ?>
                         &middot;
@@ -577,9 +579,11 @@ require 'layout/base.php';
                     <table id="bprsRecordsTable" class="bprs-table custom-datatable">
                         <thead>
                             <tr>
-                                <th class="no-sort text-center" style="width: 34px;">
-                                    <input type="checkbox" class="form-check-input js-main-select-all" aria-label="Select all patients">
-                                </th>
+                                <?php if ($can_delete_records): ?>
+                                    <th class="no-sort text-center" style="width: 34px;">
+                                        <input type="checkbox" class="form-check-input js-main-select-all" aria-label="Select all patients">
+                                    </th>
+                                <?php endif; ?>
                                 <th>Client</th>
                                 <th>Latest Date</th>
                                 <th>Sessions</th>
@@ -599,30 +603,16 @@ require 'layout/base.php';
                                 $clinician_name = trim((string) $latest['clinician_name']) ?: 'Unknown doctor';
                                 $is_patient_filled = strtolower(trim((string) ($latest['filled_by_type'] ?? 'clinician'))) === 'patient';
 
-                                $latest_total = (int) $group['latest_total'];
-                                $prev_total = $group['prev_total'];
                                 $score_sum = (int) $group['score_sum'];
                                 $avg_patient_score = $session_count > 0 ? round($score_sum / $session_count, 1) : 0;
-                                $max_combined = $session_count * 126;
                                 $score_pct = min(100, round(($avg_patient_score / 126) * 100));
-
-                                if ($prev_total === null) {
-                                    $trend_html = '<span class="trend-pill trend-flat">Baseline</span>';
-                                } else {
-                                    $delta = $latest_total - $prev_total;
-                                    if ($delta < 0) {
-                                        $trend_html = '<span class="trend-pill trend-down"><i class="fa-solid fa-arrow-down fa-2xs"></i> ' . $delta . '</span>';
-                                    } elseif ($delta > 0) {
-                                        $trend_html = '<span class="trend-pill trend-up"><i class="fa-solid fa-arrow-up fa-2xs"></i> +' . $delta . '</span>';
-                                    } else {
-                                        $trend_html = '<span class="trend-pill trend-flat">No change</span>';
-                                    }
-                                }
                                 ?>
                                 <tr>
-                                    <td class="text-center">
-                                        <input type="checkbox" class="form-check-input js-main-row-check" value="<?php echo $pid; ?>" aria-label="Select <?php echo bprs_records_escape($patient_name); ?>">
-                                    </td>
+                                    <?php if ($can_delete_records): ?>
+                                        <td class="text-center">
+                                            <input type="checkbox" class="form-check-input js-main-row-check" value="<?php echo $pid; ?>" aria-label="Select <?php echo bprs_records_escape($patient_name); ?>">
+                                        </td>
+                                    <?php endif; ?>
                                     <td>
                                         <div class="patient-identity">
                                             <span class="patient-avatar" aria-hidden="true"><?php echo bprs_records_escape($initials); ?></span>
@@ -643,19 +633,18 @@ require 'layout/base.php';
                                         </button>
                                     </td>
                                     <td data-order="<?php echo $avg_patient_score; ?>">
-    <div class="score-summary-cell">
-        <div class="score-summary-top">
-            <span class="score-total-num">
-                <?php echo $avg_patient_score; ?>
-                <span>/ 126<?php echo $session_count > 1 ? ' Avg' : ''; ?></span>
-            </span>
-        </div>
-        <div class="mini-score-track" aria-hidden="true">
-            <span class="mini-score-fill" style="width: <?php echo $score_pct; ?>%;"></span>
-        </div>
-    </div>
-</td>
-
+                                        <div class="score-summary-cell">
+                                            <div class="score-summary-top">
+                                                <span class="score-total-num">
+                                                    <?php echo $avg_patient_score; ?>
+                                                    <span>/ 126<?php echo $session_count > 1 ? ' Avg' : ''; ?></span>
+                                                </span>
+                                            </div>
+                                            <div class="mini-score-track" aria-hidden="true">
+                                                <span class="mini-score-fill" style="width: <?php echo $score_pct; ?>%;"></span>
+                                            </div>
+                                        </div>
+                                    </td>
                                     <td class="bprs-clinician-cell"><?php echo bprs_records_escape($clinician_name); ?></td>
                                     <td>
                                         <span class="filled-by-badge <?php echo $is_patient_filled ? 'filled-by-patient' : 'filled-by-clinician'; ?>">
@@ -667,20 +656,22 @@ require 'layout/base.php';
                                         <div class="d-flex align-items-center gap-2">
                                             <a class="bprs-icon-btn bprs-chart-btn text-decoration-none"
                                                href="assessment-session-report.php?type=bprs&patient_id=<?php echo $pid; ?>"
-                                               title="Session Progress Report (Pie Chart)"
+                                               title="Session Progress Report"
                                                aria-label="Session Progress Report">
                                                 <i class="fa-solid fa-chart-pie"></i>
                                             </a>
-                                            <button type="button"
-                                                    class="bprs-icon-btn bprs-delete-btn js-open-delete"
-                                                    data-id="<?php echo $pid; ?>"
-                                                    data-field="patient_id"
-                                                    data-submit="delete_patient_assessments"
-                                                    data-msg="Delete all <?php echo $session_count; ?> BPRS session<?php echo $session_count === 1 ? '' : 's'; ?> for <?php echo bprs_records_escape($patient_name); ?>?"
-                                                    title="Delete All Sessions"
-                                                    aria-label="Delete All Sessions">
-                                                <i class="bi bi-trash" aria-hidden="true"></i>
-                                            </button>
+                                            <?php if ($can_delete_records): ?>
+                                                <button type="button"
+                                                        class="bprs-icon-btn bprs-delete-btn js-open-delete"
+                                                        data-id="<?php echo $pid; ?>"
+                                                        data-field="patient_id"
+                                                        data-submit="delete_patient_assessments"
+                                                        data-msg="Delete all <?php echo $session_count; ?> BPRS session<?php echo $session_count === 1 ? '' : 's'; ?> for <?php echo bprs_records_escape($patient_name); ?>?"
+                                                        title="Delete All Sessions"
+                                                        aria-label="Delete All Sessions">
+                                                    <i class="bi bi-trash" aria-hidden="true"></i>
+                                                </button>
+                                            <?php endif; ?>
                                         </div>
                                     </td>
                                 </tr>
@@ -709,6 +700,7 @@ window.SESSIONS_MODAL = {
     title: 'BPRS',
     ajaxUrl: 'bprs-assessment-records.php',
     csrf: <?php echo json_encode($_SESSION['bprs_csrf_token']); ?>,
+    canDelete: <?php echo $can_delete_records ? 'true' : 'false'; ?>,
     deleteField: 'assessment_id',
     deleteSubmit: 'delete_assessment',
     bulkMainField: 'patient_ids[]',
@@ -730,4 +722,5 @@ window.SESSIONS_MODAL = {
 <?php
 require 'partials/sessions-modal.php';
 require 'layout/footer.php';
+ob_end_flush();
 ?>

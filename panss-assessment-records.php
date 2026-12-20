@@ -4,14 +4,15 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 ob_start();
 
+require_once __DIR__ . '/includes/auth-middleware.php';
+$current_role = app_require_roles([1, 2, 3]);
+$current_user_id = (int) ($_SESSION['user_id'] ?? 0);
+$can_delete_records = app_can_delete_assessment_records();
+app_require_admin_for_delete_post(['delete_assessment', 'delete_patient_assessments', 'bulk_delete_patients', 'bulk_delete_sessions']);
+
 require 'config.php';
 require 'panss-assessment-schema.php';
 require_once 'assessment-session.php';
-
-if (!isset($_SESSION['user_login']) || (int) ($_SESSION['role'] ?? 0) !== 1) {
-    header('Location: login.php');
-    exit;
-}
 
 $page_title = 'PANSS Assessment Records - Vimhans Academic';
 $records = [];
@@ -45,6 +46,15 @@ function panss_get_initials($name)
     return $initials !== '' ? $initials : 'PT';
 }
 
+function panss_format_date($date)
+{
+    $d = trim((string) $date);
+    if ($d === '' || $d === '0000-00-00' || strtotime($d) === false) {
+        return '—';
+    }
+    return date('d M Y', strtotime($d));
+}
+
 // Ensure filled_by_type column exists before querying
 $has_filled_by_col = false;
 if ($panss_schema_ready) {
@@ -71,6 +81,9 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
     header('Cache-Control: no-store, no-cache, must-revalidate');
 
     $ajax_pid = filter_var($_GET['patient_id'] ?? null, FILTER_VALIDATE_INT);
+    if ($current_role === 2) {
+        $ajax_pid = $current_user_id;
+    }
     if (!$panss_schema_ready || $ajax_pid === false || $ajax_pid < 1) {
         echo json_encode(['status' => 'error', 'rows' => []]);
         exit;
@@ -114,7 +127,7 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
                     'id'           => (int) $record['id'],
                     'session_text' => $sess_label,
                     'session'      => '<strong>' . panss_records_escape($sess_label) . '</strong>',
-                    'date'         => !empty($record['assessment_date']) ? date('d M Y', strtotime($record['assessment_date'])) : '—',
+                    'date'         => panss_format_date($record['assessment_date'] ?? ''),
                     'positive'     => '<span class="badge bg-primary-subtle text-primary">' . $p_score . ' / 49</span>',
                     'negative'     => '<span class="badge bg-info-subtle text-info-emphasis">' . $n_score . ' / 49</span>',
                     'general'      => '<span class="badge bg-success-subtle text-success">' . $g_score . ' / 112</span>',
@@ -124,6 +137,7 @@ if (isset($_GET['ajax_sessions']) && (int) $_GET['ajax_sessions'] === 1) {
                     'filled_by'    => $filled_by === 'patient'
                         ? '<span class="badge bg-success-subtle text-success"><i class="fa-solid fa-user me-1"></i>Patient</span>'
                         : '<span class="badge bg-primary-subtle text-primary"><i class="fa-solid fa-user-doctor me-1"></i>Clinician</span>',
+                    'can_delete'   => $can_delete_records,
                 ];
             }
         }
@@ -146,6 +160,7 @@ if (
     )
 ) {
     $posted_token = $_POST['csrf_token'] ?? '';
+    $self_url = basename($_SERVER['PHP_SELF']);
 
     if (!is_string($posted_token) || !hash_equals($_SESSION['panss_csrf_token'], $posted_token)) {
         $action_error = 'Your session token expired. Please try again.';
@@ -169,7 +184,7 @@ if (
                     $delete_stmt->close();
                     $_SESSION['panss_action_success'] = 'Session record deleted successfully.';
                     $_SESSION['panss_csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: ' . $_SERVER['PHP_SELF']);
+                    header('Location: ' . $self_url);
                     exit;
                 }
                 $delete_stmt->close();
@@ -195,7 +210,7 @@ if (
                     $delete_stmt->close();
                     $_SESSION['panss_action_success'] = $deleted_count . ' session record' . ($deleted_count === 1 ? '' : 's') . ' deleted successfully.';
                     $_SESSION['panss_csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: ' . $_SERVER['PHP_SELF']);
+                    header('Location: ' . $self_url);
                     exit;
                 }
                 $delete_stmt->close();
@@ -225,7 +240,7 @@ if (
                     $stmt->close();
                     $_SESSION['panss_action_success'] = $deleted_count . ' session record' . ($deleted_count === 1 ? '' : 's') . ' deleted successfully.';
                     $_SESSION['panss_csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: ' . $_SERVER['PHP_SELF']);
+                    header('Location: ' . $self_url);
                     exit;
                 }
                 $stmt->close();
@@ -255,7 +270,7 @@ if (
                     $stmt->close();
                     $_SESSION['panss_action_success'] = $deleted_count . ' session record' . ($deleted_count === 1 ? '' : 's') . ' deleted successfully.';
                     $_SESSION['panss_csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: ' . $_SERVER['PHP_SELF']);
+                    header('Location: ' . $self_url);
                     exit;
                 }
                 $stmt->close();
@@ -283,6 +298,10 @@ $records_query = "SELECT p.id, p.patient_id, p.assessment_date, p.session_number
         AND u.patient_id = " . PATIENT_SCOPE_ID . "
     LEFT JOIN users c ON c.id = p.clinician_id
     ORDER BY p.assessment_date DESC, p.id DESC";
+
+if ($current_role === 2) {
+    $records_query = str_replace('ORDER BY p.assessment_date DESC, p.id DESC', 'WHERE p.patient_id = ' . $current_user_id . ' ORDER BY p.assessment_date DESC, p.id DESC', $records_query);
+}
 
 $clinician_filled_count = 0;
 $patient_filled_count = 0;
@@ -570,9 +589,11 @@ require 'layout/base.php';
             <div class="panss-records-panel-heading">
                 <h2 id="panss-records-title">Patient Assessment Directory</h2>
                 <div class="d-flex align-items-center gap-2">
-                    <button type="button" id="mainBulkDeleteBtn" class="btn btn-sm btn-danger d-none">
-                        <i class="bi bi-trash me-1"></i> Delete Selected (<span id="mainSelectedCount">0</span>)
-                    </button>
+                    <?php if ($can_delete_records): ?>
+                        <button type="button" id="mainBulkDeleteBtn" class="btn btn-sm btn-danger d-none">
+                            <i class="bi bi-trash me-1"></i> Delete Selected (<span id="mainSelectedCount">0</span>)
+                        </button>
+                    <?php endif; ?>
                     <span class="records-count-pill">
                         <?php echo $total_patients_count; ?> Patient<?php echo $total_patients_count === 1 ? '' : 's'; ?>
                         &middot;
@@ -589,9 +610,11 @@ require 'layout/base.php';
                     <table id="panssRecordsTable" class="panss-records-table custom-datatable">
                         <thead>
                             <tr>
-                                <th class="no-sort text-center" style="width: 34px;">
-                                    <input type="checkbox" class="form-check-input js-main-select-all" aria-label="Select all patients">
-                                </th>
+                                <?php if ($can_delete_records): ?>
+                                    <th class="no-sort text-center" style="width: 34px;">
+                                        <input type="checkbox" class="form-check-input js-main-select-all" aria-label="Select all patients">
+                                    </th>
+                                <?php endif; ?>
                                 <th>Patient</th>
                                 <th>Latest Date</th>
                                 <th>Sessions</th>
@@ -610,6 +633,8 @@ require 'layout/base.php';
                                 $initials = panss_get_initials($patient_name);
                                 $clinician_name = trim((string) $latest['clinician_name']) ?: 'Unknown clinician';
                                 $is_patient_filled = strtolower(trim((string) ($latest['filled_by_type'] ?? 'clinician'))) === 'patient';
+                                $latest_date_raw = (string) ($latest['assessment_date'] ?? '');
+                                $latest_date_display = panss_format_date($latest_date_raw);
 
                                 $latest_total = (int) $group['latest_total'];
                                 $prev_total = $group['prev_total'];
@@ -629,18 +654,20 @@ require 'layout/base.php';
                                 }
                                 ?>
                                 <tr>
-                                    <td class="text-center">
-                                        <input type="checkbox" class="form-check-input js-main-row-check" value="<?php echo $pid; ?>" aria-label="Select <?php echo panss_records_escape($patient_name); ?>">
-                                    </td>
+                                    <?php if ($can_delete_records): ?>
+                                        <td class="text-center">
+                                            <input type="checkbox" class="form-check-input js-main-row-check" value="<?php echo $pid; ?>" aria-label="Select <?php echo panss_records_escape($patient_name); ?>">
+                                        </td>
+                                    <?php endif; ?>
                                     <td>
                                         <div class="patient-identity">
                                             <span class="patient-avatar" aria-hidden="true"><?php echo panss_records_escape($initials); ?></span>
                                             <span class="panss-records-client"><?php echo panss_records_escape($patient_name); ?></span>
                                         </div>
                                     </td>
-                                    <td class="panss-date-cell" data-order="<?php echo panss_records_escape($latest['assessment_date']); ?>">
+                                    <td class="panss-date-cell" data-order="<?php echo panss_records_escape($latest_date_raw); ?>">
                                         <i class="fa-regular fa-calendar me-1 text-muted"></i>
-                                        <?php echo panss_records_escape(date('d M Y', strtotime($latest['assessment_date']))); ?>
+                                        <?php echo panss_records_escape($latest_date_display); ?>
                                     </td>
                                     <td data-order="<?php echo $session_count; ?>">
                                         <button type="button"
@@ -673,20 +700,22 @@ require 'layout/base.php';
                                         <div class="d-flex align-items-center gap-2">
                                             <a class="panss-icon-btn panss-chart-btn text-decoration-none"
                                                href="assessment-session-report.php?type=panss&patient_id=<?php echo $pid; ?>"
-                                               title="Session Progress Report (Pie Chart)"
+                                               title="Session Progress Report"
                                                aria-label="Session Progress Report">
                                                 <i class="fa-solid fa-chart-pie"></i>
                                             </a>
-                                            <button type="button"
-                                                    class="panss-icon-btn panss-delete-button js-open-delete"
-                                                    data-id="<?php echo $pid; ?>"
-                                                    data-field="patient_id"
-                                                    data-submit="delete_patient_assessments"
-                                                    data-msg="Delete all <?php echo $session_count; ?> session<?php echo $session_count === 1 ? '' : 's'; ?> for <?php echo panss_records_escape($patient_name); ?>?"
-                                                    title="Delete All Sessions"
-                                                    aria-label="Delete All Sessions">
-                                                <i class="bi bi-trash" aria-hidden="true"></i>
-                                            </button>
+                                            <?php if ($can_delete_records): ?>
+                                                <button type="button"
+                                                        class="panss-icon-btn panss-delete-button js-open-delete"
+                                                        data-id="<?php echo $pid; ?>"
+                                                        data-field="patient_id"
+                                                        data-submit="delete_patient_assessments"
+                                                        data-msg="Delete all <?php echo $session_count; ?> session<?php echo $session_count === 1 ? '' : 's'; ?> for <?php echo panss_records_escape($patient_name); ?>?"
+                                                        title="Delete All Sessions"
+                                                        aria-label="Delete All Sessions">
+                                                    <i class="bi bi-trash" aria-hidden="true"></i>
+                                                </button>
+                                            <?php endif; ?>
                                         </div>
                                     </td>
                                 </tr>
@@ -715,6 +744,7 @@ window.SESSIONS_MODAL = {
     title: 'PANSS',
     ajaxUrl: 'panss-assessment-records.php',
     csrf: <?php echo json_encode($_SESSION['panss_csrf_token']); ?>,
+    canDelete: <?php echo $can_delete_records ? 'true' : 'false'; ?>,
     deleteField: 'assessment_id',
     deleteSubmit: 'delete_assessment',
     bulkMainField: 'patient_ids[]',
@@ -740,4 +770,5 @@ window.SESSIONS_MODAL = {
 <?php
 require 'partials/sessions-modal.php';
 require 'layout/footer.php';
+ob_end_flush();
 ?>

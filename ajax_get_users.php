@@ -1,10 +1,13 @@
 <?php
 // ajax_get_users.php
 session_start();
-include 'config.php'; // Database connection ($conn hona chahiye)
+require_once __DIR__ . '/includes/auth-middleware.php';
 
 // Header set karein taaki browser ko pata chale ki response JSON format mein hai
 header('Content-Type: application/json');
+app_require_roles([1, 3], true);
+
+include 'config.php'; // Database connection ($conn hona chahiye)
 
 $response = [];
 
