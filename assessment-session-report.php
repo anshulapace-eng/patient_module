@@ -244,7 +244,7 @@ function session_rep_interpretation(string $type, int $total): array
 }
 
 /* =========================================================
-   3. PREPARE PATIENT DETAILS, ALL-SESSIONS PIE & TREND DATA
+   3. PREPARE PATIENT DETAILS, PROFILE & SESSION PIE DATA
    ========================================================= */
 $patient_name      = '';
 $latest_clinician  = '';
@@ -301,7 +301,6 @@ if (!empty($sessions) && $cfg) {
     $p_gender_disp   = $p_gender !== '' ? ucfirst(strtolower($p_gender)) : '';
     $age_gender_disp = trim(implode(' / ', array_filter([$p_age, $p_gender_disp]))) ?: '—';
 
-    // Clean Patient-Only Top Header Details
     $patient_details = [
         ['label' => 'Patient Name', 'value' => $patient_name,    'icon' => 'bi-person-fill'],
         ['label' => 'Email',        'value' => $p_email,         'icon' => 'bi-envelope-fill'],
@@ -349,6 +348,7 @@ if (!empty($sessions) && $cfg) {
         $date_disp       = !empty($s['assessment_date']) ? date('d M Y', strtotime($s['assessment_date'])) : '—';
         $extra_cells     = [];
         $sub_meta        = '';
+        $meta_cls        = 'sr-pill-g';
         $can_view_report = true;
 
         if ($raw_type === 'panss') {
@@ -369,7 +369,8 @@ if (!empty($sessions) && $cfg) {
                 '<span class="sr-pill sr-pill-g">' . $g . ' / 112</span>',
                 '<span class="sr-pill ' . $comp_cls . '">' . ($comp > 0 ? '+' : '') . $comp . '</span>',
             ];
-            $sub_meta = "P: {$p} | N: {$n} | G: {$g} | Comp: " . ($comp > 0 ? '+' : '') . $comp;
+            $sub_meta = "P:{$p} N:{$n} G:{$g}";
+            $meta_cls = 'sr-pill-g';
 
             $profile_views[$view_key] = [
                 'option_label' => $label . ' (' . $date_disp . ')',
@@ -390,7 +391,7 @@ if (!empty($sessions) && $cfg) {
             $lang            = (int) ($s['language_score'] ?? 0);
             $vis             = (int) ($s['visuospatial_score'] ?? 0);
             $st              = strtolower(trim((string) ($s['status'] ?? 'Pending')));
-            $can_view_report = ($st === 'success');
+            $can_view_report = $st === 'success';
             $st_cls          = $st === 'success' ? 'sr-pill-pos' : ($st === 'draft' ? 'sr-pill-neutral' : 'sr-pill-warn');
 
             $ace_sums['attn'] += $attn;
@@ -407,7 +408,9 @@ if (!empty($sessions) && $cfg) {
                 '<span class="sr-pill sr-pill-info">' . $vis . '</span>',
                 '<span class="sr-pill ' . $st_cls . '">' . ucfirst($st) . '</span>',
             ];
-            $sub_meta = "Attn: {$attn} | Mem: {$mem} | Flu: {$flu} | Lang: {$lang} | Visuo: {$vis}";
+            list($ace_interp, $ace_cls) = session_rep_interpretation('ace', $total_score);
+            $sub_meta = $ace_interp;
+            $meta_cls = $ace_cls;
 
             $profile_views[$view_key] = [
                 'option_label' => $label . ' (' . $date_disp . ')',
@@ -428,6 +431,7 @@ if (!empty($sessions) && $cfg) {
             if (!empty($s['status_text'])) {
                 $interp_label = trim((string) $s['status_text']);
             }
+            $meta_cls = $interp_cls;
 
             if ($raw_type === 'bprs') {
                 $decoded_item_scores = json_decode((string) ($s['score_data'] ?? ''), true);
@@ -446,8 +450,9 @@ if (!empty($sessions) && $cfg) {
                     '<span class="sr-pill sr-pill-info">' . $rated_items . ' / 18</span>',
                     '<span class="sr-pill sr-pill-warn">' . $symptoms_present . ' / 18</span>',
                 ];
-                $sub_meta      = "Items evaluated: {$rated_items}/18 | Symptoms present: {$symptoms_present}";
-                $profile_total = max(0, min($max_score, $total_score));
+                $sub_meta          = $interp_label;
+                $profile_total     = max(0, min($max_score, $total_score));
+                $profile_remaining = $max_score - $profile_total;
 
                 $profile_views[$view_key] = [
                     'option_label' => $label . ' (' . $date_disp . ')',
@@ -455,8 +460,8 @@ if (!empty($sessions) && $cfg) {
                     'center_sub'   => '/ ' . $max_score,
                     'center_note'  => $label,
                     'segments'     => [
-                        ['label' => 'BPRS total score',      'callout' => 'Score (' . $profile_total . ')',                  'value' => $profile_total,              'display' => $profile_total . ' / ' . $max_score, 'color' => '#0f766e', 'active' => true],
-                        ['label' => 'Remaining scale range', 'callout' => 'Remaining (' . ($max_score - $profile_total) . ')', 'value' => $max_score - $profile_total, 'display' => ($max_score - $profile_total) . ' pts', 'color' => '#e2e8f0', 'active' => false],
+                        ['label' => 'BPRS total score',      'callout' => 'Score (' . $profile_total . ')',          'value' => $profile_total,     'display' => $profile_total . ' / ' . $max_score, 'color' => '#0f766e', 'active' => true],
+                        ['label' => 'Remaining scale range', 'callout' => 'Remaining (' . $profile_remaining . ')', 'value' => $profile_remaining, 'display' => $profile_remaining . ' pts',           'color' => '#e2e8f0', 'active' => false],
                     ],
                 ];
             } else {
@@ -516,11 +521,14 @@ if (!empty($sessions) && $cfg) {
         }
 
         $chart_payload[] = [
-            'short' => $short_label,
-            'label' => $label,
-            'date'  => $date_disp,
-            'score' => $total_score,
-            'meta'  => $sub_meta,
+            'view_key'         => $view_key,
+            'short'            => $short_label,
+            'label'            => $label,
+            'date'             => $date_disp,
+            'score'            => $total_score,
+            'meta'             => $sub_meta,
+            'meta_cls'         => $meta_cls,
+            'profile_segments' => $profile_views[$view_key]['segments'] ?? [],
         ];
 
         $session_rows[] = [
@@ -549,8 +557,8 @@ if (!empty($sessions) && $cfg) {
             'center_sub'   => 'Mean / ' . $max_score,
             'center_note'  => $total_sessions . ' Sessions',
             'segments'     => [
-                ['label' => 'Positive symptoms (Avg)',       'callout' => 'Positive (' . $mp . ')', 'value' => $mp, 'display' => $mp . ' / 49',  'color' => '#4f46e5', 'active' => false],
-                ['label' => 'Negative symptoms (Avg)',       'callout' => 'Negative (' . $mn . ')', 'value' => $mn, 'display' => $mn . ' / 49',  'color' => '#0ea5e9', 'active' => false],
+                ['label' => 'Positive symptoms (Avg)',        'callout' => 'Positive (' . $mp . ')', 'value' => $mp, 'display' => $mp . ' / 49',  'color' => '#4f46e5', 'active' => false],
+                ['label' => 'Negative symptoms (Avg)',        'callout' => 'Negative (' . $mn . ')', 'value' => $mn, 'display' => $mn . ' / 49',  'color' => '#0ea5e9', 'active' => false],
                 ['label' => 'General psychopathology (Avg)', 'callout' => 'General (' . $mg . ')',  'value' => $mg, 'display' => $mg . ' / 112', 'color' => '#0f766e', 'active' => false],
             ],
         ];
@@ -617,6 +625,7 @@ $overall_delta = $latest_total - $first_total;
 $is_improved   = $higher_better ? ($overall_delta > 0) : ($overall_delta < 0);
 $is_worsened   = $higher_better ? ($overall_delta < 0) : ($overall_delta > 0);
 $default_view  = $profile_views['all'] ?? null;
+$latest_point  = !empty($chart_payload) ? $chart_payload[count($chart_payload) - 1] : null;
 
 require 'layout/base.php';
 ?>
@@ -679,14 +688,14 @@ require 'layout/base.php';
     .sr-card-head h2 { margin: 0; font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--sr-text); }
     .sr-card-body { padding: 18px; }
 
-    /* Session Select for Pie Chart */
+    /* Session Select for Profile Chart */
     .sr-select {
         border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: var(--sr-text);
         font-size: 12px; font-weight: 700; padding: 5px 10px; cursor: pointer; outline: none;
     }
     .sr-select:focus { border-color: var(--sr-primary); box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12); }
 
-    /* Profile Doughnut Layout (Matching ACE-III Callout Width) */
+    /* Upper Profile Doughnut Layout */
     .sr-profile-layout { display: grid; grid-template-columns: 450px minmax(0, 1fr); align-items: center; gap: 22px; }
     .sr-profile-chart-wrap { position: relative; width: 100%; height: 255px; margin: 0 auto; }
     .sr-profile-legend { display: grid; gap: 8px; }
@@ -696,16 +705,44 @@ require 'layout/base.php';
     .sr-profile-swatch { flex: 0 0 10px; width: 10px; height: 10px; border-radius: 50%; }
     .sr-profile-item strong { color: var(--sr-text); font-size: 12px; white-space: nowrap; }
 
-    /* Trend Chart */
+    /* Lower Session-Wise Pie Chart */
     .sr-chart-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .sr-btn-group { display: inline-flex; background: #e2e8f0; padding: 2px; border-radius: 8px; }
     .sr-toggle-btn { border: 0; background: transparent; color: #475569; font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
     .sr-toggle-btn.is-active { background: #fff; color: var(--sr-primary); box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12); }
-    .sr-chart-wrap { position: relative; width: 100%; height: 290px; }
-    .sr-chart-legend { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--sr-border-soft); font-size: 12px; color: var(--sr-muted); }
-    .sr-legend-items { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-    .sr-legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; }
-    .sr-legend-dash { display: inline-block; width: 16px; height: 0; border-top: 2px dashed #f59e0b; vertical-align: middle; margin-right: 5px; }
+
+    .sr-session-pie-wrap {
+        position: relative;
+        width: 100%;
+        max-width: 860px;
+        height: 410px;
+        margin: 0 auto;
+    }
+
+    /* Clean Active Session Spotlight Bar */
+    .sr-spotlight {
+        margin-top: 12px;
+        padding: 10px 14px;
+        border-radius: 10px;
+        background: #f8fafc;
+        border: 1px solid var(--sr-border);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .sr-spotlight.is-hovering { background: #f0fdfa; border-color: #99f6e4; }
+    .sr-spotlight-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .sr-spotlight-session { font-size: 12.5px; font-weight: 800; color: var(--sr-text); }
+    .sr-spotlight-date { font-size: 11.5px; font-weight: 600; color: var(--sr-muted); }
+    .sr-spotlight-metrics { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .sr-spot-metric { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #334155; font-weight: 600; }
+    .sr-spot-metric strong { color: var(--sr-text); font-weight: 800; }
+    .sr-spot-sq { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+    .sr-spot-sq-score { background: #0f766e; }
+    .sr-spot-sq-mean { background: #fef3c7; border: 1.8px solid #f59e0b; }
 
     /* Responsive Table (Desktop Table -> Mobile Cards) */
     .sr-table { width: 100%; border-collapse: separate; border-spacing: 0; }
@@ -715,7 +752,7 @@ require 'layout/base.php';
     .sr-table tbody tr:hover { background: #f8fafc; }
 
     /* Score Pills */
-    .sr-pill { display: inline-flex; align-items: center; justify-content: center; padding: 3px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+    .sr-pill { display: inline-flex; align-items: center; justify-content: center; padding: 3px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
     .sr-pill-p { background: #eef2ff; color: #4338ca; border: 1px solid #e0e7ff; }
     .sr-pill-info { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
     .sr-pill-g { background: #f0fdfa; color: #0f766e; border: 1px solid #ccfbf1; }
@@ -752,8 +789,8 @@ require 'layout/base.php';
         .sr-kpi { padding: 12px; }
         .sr-kpi-val strong { font-size: 20px; }
         .sr-card-body { padding: 14px; }
-        .sr-chart-wrap { height: 230px; }
         .sr-profile-chart-wrap { height: 235px; }
+        .sr-session-pie-wrap { height: 320px; }
         .sr-sign-footer { flex-direction: column; align-items: stretch; gap: 20px; }
         .sr-sign-block { width: 100%; }
 
@@ -802,145 +839,41 @@ require 'layout/base.php';
             display: none !important;
         }
 
-        .sr-page {
-            max-width: 100% !important;
-            padding: 0 !important;
-            margin: 0 !important;
-        }
-
-        /* Page 1: Header + KPIs + Pie + Trend cleanly fit */
-        .sr-hero {
-            padding: 13px 16px !important;
-            box-shadow: none !important;
-        }
-        .sr-hero h1 { font-size: 20px !important; }
-        .sr-demo-grid {
-            grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
-            gap: 8px !important;
-            margin-top: 10px !important;
-            padding-top: 10px !important;
-        }
+        .sr-page { max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
+        .sr-hero { padding: 12px 16px !important; box-shadow: none !important; }
+        .sr-hero h1 { font-size: 19px !important; }
+        .sr-demo-grid { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 8px !important; margin-top: 9px !important; padding-top: 9px !important; }
         .sr-demo-item { padding: 6px 9px !important; }
 
-        .sr-kpi-grid {
-            grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
-            gap: 8px !important;
-            margin-top: 10px !important;
-        }
-        .sr-kpi {
-            padding: 10px 12px !important;
-            box-shadow: none !important;
-        }
-        .sr-kpi-val strong { font-size: 19px !important; }
+        .sr-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 8px !important; margin-top: 9px !important; }
+        .sr-kpi { padding: 9px 12px !important; box-shadow: none !important; }
+        .sr-kpi-val strong { font-size: 18px !important; }
 
-        .sr-card {
-            margin-top: 12px !important;
-            box-shadow: none !important;
-            overflow: hidden !important;
-            break-inside: avoid;
-            page-break-inside: avoid;
-        }
+        .sr-card { margin-top: 10px !important; box-shadow: none !important; overflow: hidden !important; break-inside: avoid; page-break-inside: avoid; }
         .sr-card-head { padding: 8px 14px !important; }
-        .sr-card-body { padding: 14px !important; }
+        .sr-card-body { padding: 10px 14px !important; }
 
-        /* Pie Chart with Callout Labels in PDF (Matching ACE-III) */
-        .sr-profile-layout {
-            display: grid !important;
-            grid-template-columns: 360px minmax(0, 1fr) !important;
-            gap: 16px !important;
-            align-items: center !important;
-        }
-        .sr-profile-chart-wrap {
-            width: 100% !important;
-            height: 225px !important;
-            margin: 0 auto !important;
-            display: flex !important;
-            justify-content: center !important;
-            align-items: center !important;
-        }
-        .sr-profile-chart-wrap canvas {
-            margin: 0 auto !important;
-            display: block !important;
-        }
-        .sr-profile-item { padding: 7px 10px !important; font-size: 11.5px !important; }
+        .sr-profile-layout { display: grid !important; grid-template-columns: 360px minmax(0, 1fr) !important; gap: 16px !important; align-items: center !important; }
+        .sr-profile-chart-wrap { width: 100% !important; height: 215px !important; margin: 0 auto !important; display: flex !important; justify-content: center !important; align-items: center !important; }
+        .sr-profile-chart-wrap canvas { margin: 0 auto !important; display: block !important; }
+        .sr-profile-item { padding: 6px 10px !important; font-size: 11.5px !important; }
 
-        /* Trend Chart: uses remaining space on Page 1 */
-        .sr-chart-wrap {
-            width: 100% !important;
-            height: 265px !important;
-            padding-right: 12px !important;
-            box-sizing: border-box !important;
-            position: relative !important;
-            overflow: hidden !important;
-        }
-        .sr-chart-wrap canvas {
-            max-width: 100% !important;
-            max-height: 265px !important;
-        }
-        .sr-chart-legend {
-            margin-top: 10px !important;
-            padding-top: 8px !important;
-            font-size: 11px !important;
-        }
+        .sr-session-pie-wrap { width: 100% !important; max-width: 660px !important; height: 265px !important; margin: 0 auto !important; }
+        .sr-spotlight { margin-top: 8px !important; padding: 8px 12px !important; }
 
-        /* Page 2: Detailed Session Breakdown */
-        .sr-breakdown-card {
-            break-before: page !important;
-            page-break-before: always !important;
-            margin-top: 0 !important;
-            break-inside: auto !important;
-            page-break-inside: auto !important;
-        }
+        .sr-breakdown-card { break-before: page !important; page-break-before: always !important; margin-top: 0 !important; break-inside: auto !important; page-break-inside: auto !important; }
 
         .table-responsive { overflow: visible !important; }
-        .sr-table {
-            display: table !important;
-            width: 100% !important;
-            border-collapse: collapse !important;
-        }
+        .sr-table { display: table !important; width: 100% !important; border-collapse: collapse !important; }
         .sr-table thead { display: table-header-group !important; }
-        .sr-table tbody {
-            display: table-row-group !important;
-            padding: 0 !important;
-        }
-        .sr-table tr {
-            display: table-row !important;
-            border: none !important;
-            border-radius: 0 !important;
-            padding: 0 !important;
-            break-inside: avoid;
-            page-break-inside: avoid;
-        }
-        .sr-table th,
-        .sr-table td {
-            display: table-cell !important;
-            text-align: left !important;
-            padding: 8px 8px !important;
-            font-size: 11.5px !important;
-            border-bottom: 1px solid #e2e8f0 !important;
-        }
-        .sr-table th.no-print,
-        .sr-table td.no-print {
-            display: none !important;
-        }
-        .sr-table tbody td::before {
-            display: none !important;
-            content: none !important;
-        }
+        .sr-table tbody { display: table-row-group !important; padding: 0 !important; }
+        .sr-table tr { display: table-row !important; border: none !important; border-radius: 0 !important; padding: 0 !important; break-inside: avoid; page-break-inside: avoid; }
+        .sr-table th, .sr-table td { display: table-cell !important; text-align: left !important; padding: 8px 8px !important; font-size: 11.5px !important; border-bottom: 1px solid #e2e8f0 !important; }
+        .sr-table th.no-print, .sr-table td.no-print { display: none !important; }
+        .sr-table tbody td::before { display: none !important; content: none !important; }
 
-        /* Signature Footer: Always side-by-side in Print/PDF */
-        .sr-sign-footer {
-            display: flex !important;
-            flex-direction: row !important;
-            justify-content: space-between !important;
-            align-items: flex-end !important;
-            gap: 40px !important;
-            margin-top: 36px !important;
-        }
-        .sr-sign-block {
-            width: 220px !important;
-            text-align: center !important;
-        }
+        .sr-sign-footer { display: flex !important; flex-direction: row !important; justify-content: space-between !important; align-items: flex-end !important; gap: 40px !important; margin-top: 36px !important; }
+        .sr-sign-block { width: 220px !important; text-align: center !important; }
     }
 </style>
 
@@ -1074,10 +1007,10 @@ require 'layout/base.php';
         </section>
         <?php endif; ?>
 
-        <!-- 4. FULL-WIDTH SCALABLE LONGITUDINAL TREND CHART -->
+        <!-- 4. SESSION-WISE SCORE DISTRIBUTION PIE CHART -->
         <section class="sr-card" aria-labelledby="trendChartTitle">
             <div class="sr-card-head">
-                <h2 id="trendChartTitle">Score Progression Over Sessions</h2>
+                <h2 id="trendChartTitle">Session-Wise Score Distribution</h2>
                 <div class="sr-chart-controls">
                     <?php if ($total_sessions > 5): ?>
                         <div class="sr-btn-group" role="group" aria-label="Session range filter">
@@ -1088,23 +1021,35 @@ require 'layout/base.php';
                             <button type="button" class="sr-toggle-btn js-range-btn is-active" data-range="all">All (<?php echo $total_sessions; ?>)</button>
                         </div>
                     <?php endif; ?>
-                    <div class="sr-btn-group" role="group" aria-label="Chart view toggle">
-                        <button type="button" class="sr-toggle-btn js-type-btn is-active" data-type="line">Trend Line</button>
-                        <button type="button" class="sr-toggle-btn js-type-btn" data-type="bar">Bar View</button>
-                    </div>
                 </div>
             </div>
             <div class="sr-card-body">
-                <div class="sr-chart-wrap">
-                    <canvas id="longitudinalTrendChart" role="img" aria-label="Longitudinal session score progression chart"></canvas>
+                <div class="sr-session-pie-wrap">
+                    <canvas id="longitudinalTrendChart" role="img" aria-label="Session-wise score distribution pie chart"></canvas>
                 </div>
-                <div class="sr-chart-legend">
-                    <div class="sr-legend-items">
-                        <span><span class="sr-legend-dot" style="background:#0f766e;"></span>Session Score (Out of <?php echo $max_score; ?>)</span>
-                        <span><span class="sr-legend-dash"></span>Patient Mean (<?php echo $avg_total; ?>)</span>
+
+                <!-- CLEAN INTERACTIVE SESSION SPOTLIGHT BAR -->
+                <?php if ($latest_point): ?>
+                <div class="sr-spotlight" id="trendSpotlight">
+                    <div class="sr-spotlight-left">
+                        <span class="sr-spotlight-session" id="spotSessionLabel"><?php echo session_rep_escape($latest_point['label']); ?></span>
+                        <span class="sr-spotlight-date" id="spotSessionDate">&middot; <?php echo session_rep_escape($latest_point['date']); ?></span>
                     </div>
-                    <span>Hover any point for date &amp; breakdown</span>
+                    <div class="sr-spotlight-metrics">
+                        <span class="sr-spot-metric">
+                            <span class="sr-spot-sq sr-spot-sq-score"></span>
+                            Score: <strong id="spotScoreVal"><?php echo (int) $latest_point['score']; ?> / <?php echo $max_score; ?></strong>
+                        </span>
+                        <span class="sr-spot-metric">
+                            <span class="sr-spot-sq sr-spot-sq-mean"></span>
+                            Patient Mean: <strong id="spotMeanVal"><?php echo $avg_total; ?> / <?php echo $max_score; ?></strong>
+                        </span>
+                        <span class="sr-pill <?php echo session_rep_escape($latest_point['meta_cls']); ?>" id="spotMetaPill">
+                            <?php echo session_rep_escape($latest_point['meta'] ?: '—'); ?>
+                        </span>
+                    </div>
                 </div>
+                <?php endif; ?>
             </div>
         </section>
 
@@ -1192,7 +1137,7 @@ require 'layout/base.php';
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script>
 $(function () {
-    // 1. INTERACTIVE PROFILE DOUGHNUT CHART (ALL SESSIONS + PER-SESSION) WITH CALLOUT LABELS
+    // 1. UPPER INTERACTIVE PROFILE DOUGHNUT CHART (ALL SESSIONS + PER-SESSION)
     var profileViews  = <?php echo json_encode($profile_views, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_HEX_TAG); ?>;
     var profileCanvas = document.getElementById('assessmentProfileChart');
     var profileChart  = null;
@@ -1232,7 +1177,6 @@ $(function () {
 
                 ctx.save();
 
-                // 1. Exact center me Score / Mean
                 var centerX = meta.data[0].x;
                 var centerY = meta.data[0].y;
                 ctx.textAlign    = 'center';
@@ -1251,7 +1195,6 @@ $(function () {
                     ctx.fillText(String(view.center_note), centerX, centerY + 24);
                 }
 
-                // 2. Har slice ke bagal me Name + Value/Range (anti-overlap ke saath)
                 var rightItems = [];
                 var leftItems  = [];
 
@@ -1273,11 +1216,8 @@ $(function () {
                         y2: arc.y + sin * (arc.outerRadius + 11),
                         isRight: cos >= 0
                     };
-                    if (item.isRight) {
-                        rightItems.push(item);
-                    } else {
-                        leftItems.push(item);
-                    }
+                    if (item.isRight) rightItems.push(item);
+                    else leftItems.push(item);
                 });
 
                 function drawSide(items) {
@@ -1290,7 +1230,6 @@ $(function () {
                         }
                     }
 
-                    // Keep within canvas vertical bounds
                     var maxY = chart.height - 14;
                     if (items[items.length - 1].y2 > maxY) {
                         var shift = items[items.length - 1].y2 - maxY;
@@ -1376,16 +1315,19 @@ $(function () {
         });
     }
 
-    // 2. LONGITUDINAL TREND CHART
+    // 2. LOWER CHART: SESSION-WISE PIE CHART (EACH SLICE = ONE SESSION)
     var canvas = document.getElementById('longitudinalTrendChart');
     if (!canvas) return;
 
-    var allData      = <?php echo json_encode($chart_payload, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_HEX_TAG); ?>;
-    var maxScore     = <?php echo (int) $max_score; ?>;
-    var meanScore    = <?php echo json_encode((float) $avg_total); ?>;
-    var currentRange = 'all';
-    var currentType  = 'line';
-    var trendChart   = null;
+    var allData        = <?php echo json_encode($chart_payload, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_HEX_TAG); ?>;
+    var maxScore       = <?php echo (int) $max_score; ?>;
+    var currentRange   = 'all';
+    var sessionPie     = null;
+
+    var sessionPalette = [
+        '#0f766e', '#4f46e5', '#0ea5e9', '#f59e0b', '#ec4899', '#10b981',
+        '#8b5cf6', '#ef4444', '#14b8a6', '#f97316', '#3b82f6', '#84cc16'
+    ];
 
     function getSlice() {
         if (currentRange === 'all') return allData;
@@ -1393,83 +1335,171 @@ $(function () {
         return (n > 0 && allData.length > n) ? allData.slice(-n) : allData;
     }
 
-    function renderChart() {
-        var slice    = getSlice();
-        var labels   = slice.map(function (d) { return slice.length > 10 ? d.short : d.label; });
-        var scores   = slice.map(function (d) { return d.score; });
-        var meanLine = slice.map(function () { return meanScore; });
+    function updateSpotlight(item, isHovering) {
+        if (!item) return;
+        $('#spotSessionLabel').text(item.label);
+        $('#spotSessionDate').text('· ' + item.date);
+        $('#spotScoreVal').text(item.score + ' / ' + maxScore);
+        $('#spotMetaPill')
+            .attr('class', 'sr-pill ' + (item.meta_cls || 'sr-pill-g'))
+            .text(item.meta || '—');
+        $('#trendSpotlight').toggleClass('is-hovering', !!isHovering);
+    }
 
-        var ctx      = canvas.getContext('2d');
-        var gradient = ctx.createLinearGradient(0, 0, 0, 280);
-        gradient.addColorStop(0, 'rgba(15, 118, 110, 0.24)');
-        gradient.addColorStop(1, 'rgba(15, 118, 110, 0.01)');
+    function renderSessionPie() {
+        var slice = getSlice();
+        var totalInRange = slice.reduce(function (sum, s) {
+            return sum + Number(s.score || 0);
+        }, 0);
 
-        if (trendChart) trendChart.destroy();
+        var labels = slice.map(function (s) { return s.label; });
+        var values = slice.map(function (s) { return Number(s.score || 0); });
+        var colors = slice.map(function (_, idx) {
+            return sessionPalette[idx % sessionPalette.length];
+        });
 
-        var mainDataset = currentType === 'line'
-            ? {
-                type: 'line',
-                label: 'Session Score',
-                data: scores,
-                borderColor: '#0f766e',
-                backgroundColor: gradient,
-                borderWidth: 2.5,
-                fill: true,
-                tension: 0.32,
-                pointBackgroundColor: '#ffffff',
-                pointBorderColor: '#0f766e',
-                pointBorderWidth: 2.5,
-                pointRadius: slice.length > 20 ? 3 : 5,
-                pointHoverRadius: 7
+        if (sessionPie) sessionPie.destroy();
+
+        if (slice.length) {
+            updateSpotlight(slice[slice.length - 1], false);
+            var rangeMean = totalInRange / slice.length;
+            $('#spotMeanVal').text(rangeMean.toFixed(1) + ' / ' + maxScore);
+        }
+
+        var sessionPieLabelsPlugin = {
+            id: 'sessionPieLabelsPlugin',
+            afterDatasetsDraw: function (chart) {
+                var ctx  = chart.ctx;
+                var meta = chart.getDatasetMeta(0);
+                if (!meta || !meta.data || !meta.data.length) return;
+
+                ctx.save();
+
+                var rightItems = [];
+                var leftItems  = [];
+                var dense      = slice.length > 8;
+
+                meta.data.forEach(function (arc, index) {
+                    var sess = slice[index];
+                    if (!sess || Number(sess.score) <= 0) return;
+
+                    var angle = (arc.startAngle + arc.endAngle) / 2;
+                    var cos   = Math.cos(angle);
+                    var sin   = Math.sin(angle);
+                    var r     = arc.outerRadius;
+                    var span  = Math.abs(arc.endAngle - arc.startAngle);
+
+                    var detailText = sess.meta ? sess.meta : sess.date;
+                    var lblText = dense
+                        ? (sess.short + ': ' + sess.score + '/' + maxScore + (sess.meta ? ' · ' + sess.meta : ''))
+                        : (sess.short + ' (' + sess.score + '/' + maxScore + ') · ' + detailText);
+
+
+                    var obj = {
+                        text: lblText,
+                        needsLeader: span < 0.45,
+                        x1: arc.x + cos * r,
+                        y1: arc.y + sin * r,
+                        x2: arc.x + cos * (r + 12),
+                        y2: arc.y + sin * (r + 12),
+                        isRight: cos >= 0
+                    };
+                    if (obj.isRight) rightItems.push(obj);
+                    else leftItems.push(obj);
+                });
+
+                function drawSide(items) {
+                    if (!items.length) return;
+                    items.sort(function (a, b) { return a.y2 - b.y2; });
+
+                    var minGap = dense ? 14 : 18;
+                    for (var i = 1; i < items.length; i++) {
+                        if (items[i].y2 - items[i - 1].y2 < minGap) {
+                            items[i].y2 = items[i - 1].y2 + minGap;
+                            items[i].needsLeader = true;
+                        }
+                    }
+
+                    var maxY = chart.height - 10;
+                    if (items[items.length - 1].y2 > maxY) {
+                        var shift = items[items.length - 1].y2 - maxY;
+                        for (var j = items.length - 1; j >= 0; j--) {
+                            items[j].y2 -= shift;
+                            if (j > 0 && items[j].y2 - items[j - 1].y2 < minGap) {
+                                items[j - 1].y2 = items[j].y2 - minGap;
+                                items[j - 1].needsLeader = true;
+                            }
+                        }
+                    }
+                    if (items[0].y2 < 10) {
+                        items[0].y2 = 10;
+                    }
+
+                    ctx.font         = (dense ? '600 10px' : '600 11px') + ' system-ui, -apple-system, sans-serif';
+                    ctx.textBaseline = 'middle';
+
+                    items.forEach(function (item) {
+                        var x3 = item.x2 + (item.isRight ? 10 : -10);
+
+                        if (item.needsLeader) {
+                            ctx.beginPath();
+                            ctx.moveTo(item.x1, item.y1);
+                            ctx.lineTo(item.x2, item.y2);
+                            ctx.lineTo(x3, item.y2);
+                            ctx.strokeStyle = '#334155';
+                            ctx.lineWidth   = 0.9;
+                            ctx.stroke();
+                        }
+
+                        var textX = item.needsLeader
+                            ? (x3 + (item.isRight ? 4 : -4))
+                            : (item.x2 + (item.isRight ? 2 : -2));
+
+                        ctx.fillStyle = '#0f172a';
+                        ctx.textAlign = item.isRight ? 'left' : 'right';
+                        ctx.fillText(item.text, textX, item.y2);
+                    });
+                }
+
+                drawSide(rightItems);
+                drawSide(leftItems);
+
+                ctx.restore();
             }
-            : {
-                type: 'bar',
-                label: 'Session Score',
-                data: scores,
-                backgroundColor: 'rgba(15, 118, 110, 0.82)',
-                hoverBackgroundColor: '#0f766e',
-                borderRadius: 6,
-                maxBarThickness: 42
-            };
+        };
 
-        trendChart = new Chart(canvas, {
-            type: currentType,
+        sessionPie = new Chart(canvas, {
+            type: 'pie',
             data: {
                 labels: labels,
-                datasets: [
-                    mainDataset,
-                    {
-                        type: 'line',
-                        label: 'Patient Mean',
-                        data: meanLine,
-                        borderColor: '#f59e0b',
-                        borderWidth: 1.8,
-                        borderDash: [6, 4],
-                        pointRadius: 0,
-                        pointHoverRadius: 0,
-                        fill: false
-                    }
-                ]
+                datasets: [{
+                    data: values,
+                    backgroundColor: colors,
+                    borderColor: '#ffffff',
+                    borderWidth: 2,
+                    hoverOffset: 8
+                }]
             },
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
-                interaction: { mode: 'index', intersect: false },
-                scales: {
-                    y: {
-                        beginAtZero: true,
-                        suggestedMax: maxScore,
-                        grid: { color: '#f1f5f9' },
-                        ticks: { color: '#64748b', font: { size: 11, weight: '600' } }
-                    },
-                    x: {
-                        grid: { display: false },
-                        ticks: {
-                            color: '#475569',
-                            font: { size: 11, weight: '600' },
-                            autoSkip: true,
-                            maxTicksLimit: 12
-                        }
+                layout: {
+                    padding: { top: 26, bottom: 26, left: 215, right: 215 }
+                },
+                onHover: function (event, elements) {
+                    if (elements && elements.length > 0) {
+                        var idx = elements[0].index;
+                        if (slice[idx]) updateSpotlight(slice[idx], true);
+                    } else if (slice.length) {
+                        updateSpotlight(slice[slice.length - 1], false);
+                    }
+                },
+                onClick: function (event, elements) {
+                    if (!elements || !elements.length) return;
+                    var sess = slice[elements[0].index];
+                    if (sess && sess.view_key && profileViews[sess.view_key]) {
+                        $('#profileSessionSelect').val(sess.view_key);
+                        renderProfile(sess.view_key);
                     }
                 },
                 plugins: {
@@ -1480,23 +1510,24 @@ $(function () {
                         cornerRadius: 8,
                         callbacks: {
                             title: function (items) {
-                                var item = slice[items[0].dataIndex];
-                                return item ? (item.label + '  ·  ' + item.date) : '';
+                                var idx = items[0].dataIndex;
+                                var s = slice[idx];
+                                return s ? (s.label + ' · ' + s.date) : '';
                             },
                             label: function (context) {
-                                if (context.datasetIndex === 1) {
-                                    return ' Patient Mean: ' + meanScore + ' / ' + maxScore;
+                                var s = slice[context.dataIndex];
+                                if (!s) return '';
+                                var lines = [' Score: ' + s.score + ' / ' + maxScore];
+                                if (s.meta) {
+                                    lines.push(' Details: ' + s.meta);
                                 }
-                                return ' Score: ' + context.raw + ' / ' + maxScore;
-                            },
-                            afterBody: function (items) {
-                                var item = slice[items[0].dataIndex];
-                                return (item && item.meta) ? ('\n' + item.meta) : '';
+                                return lines;
                             }
                         }
                     }
                 }
-            }
+            },
+            plugins: [sessionPieLabelsPlugin]
         });
     }
 
@@ -1504,25 +1535,18 @@ $(function () {
         $('.js-range-btn').removeClass('is-active');
         $(this).addClass('is-active');
         currentRange = String($(this).data('range'));
-        renderChart();
+        renderSessionPie();
     });
 
-    $(document).on('click', '.js-type-btn', function () {
-        $('.js-type-btn').removeClass('is-active');
-        $(this).addClass('is-active');
-        currentType = String($(this).data('type'));
-        renderChart();
-    });
-
-    renderChart();
+    renderSessionPie();
 
     window.addEventListener('beforeprint', function () {
-        if (profileChart) { profileChart.resize(360, 225); profileChart.update('none'); }
-        if (trendChart)   { trendChart.resize();           trendChart.update('none'); }
+        if (profileChart) { profileChart.resize(360, 215); profileChart.update('none'); }
+        if (sessionPie)   { sessionPie.resize(660, 265);   sessionPie.update('none'); }
     });
     window.addEventListener('afterprint', function () {
         if (profileChart) { profileChart.resize(); profileChart.update('none'); }
-        if (trendChart)   { trendChart.resize();   trendChart.update('none'); }
+        if (sessionPie)   { sessionPie.resize();   sessionPie.update('none'); }
     });
 });
 </script>
