@@ -13,7 +13,7 @@ include 'config.php';
 if (
     isset($_SESSION['user_id']) &&
     isset($_SESSION['role']) &&
-    (int)$_SESSION['role'] === 1
+    in_array((int)$_SESSION['role'], [1, 3], true)
 ) {
     $_SESSION['user_login'] = '1';
 
@@ -66,7 +66,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                 } elseif ($_SESSION['role'] == 2) {
                     header("Location: public-assessment-form.php");
                 } elseif ((int) $_SESSION['role'] === 3) {
-                    header("Location: assign-assessments.php");
+                    header("Location: dashboard.php");
                 } else {
                     unset($_SESSION['user_id'], $_SESSION['name'], $_SESSION['role'], $_SESSION['current_patient_id'], $_SESSION['user_login'], $_SESSION['user_token']);
                     header("Location: login.php");

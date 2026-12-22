@@ -3,15 +3,16 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 require_once __DIR__ . '/includes/auth-middleware.php';
-$current_role = app_require_roles([1, 2, 3]);
+$current_role    = app_require_roles([1, 2, 3]);
 $current_user_id = (int) ($_SESSION['user_id'] ?? 0);
+
 require 'config.php';
 require_once 'assessment-session.php';
 if (file_exists('assessment-demographics.php')) {
     require_once 'assessment-demographics.php';
 }
 
-function session_rep_escape($value)
+function session_rep_escape($value): string
 {
     return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 }
@@ -21,30 +22,32 @@ function session_rep_escape($value)
    ========================================================= */
 $ASSESSMENT_CONFIGS = [
     'panss' => [
-        'code'        => 'PANSS',
-        'full_title'  => 'PANSS Longitudinal Session Report',
-        'subtitle'    => 'Positive, Negative & General Syndrome Trajectory',
-        'source'      => 'dedicated',
-        'table'       => 'panss_assessments',
-        'schema_file' => 'panss-assessment-schema.php',
-        'records_url' => 'panss-assessment-records.php',
-        'report_url'  => 'panss-assessment-score.php?id=',
-        'max_score'   => 210,
+        'code'          => 'PANSS',
+        'full_title'    => 'PANSS Longitudinal Session Report',
+        'subtitle'      => 'Positive, Negative & General Syndrome Trajectory',
+        'source'        => 'dedicated',
+        'table'         => 'panss_assessments',
+        'schema_file'   => 'panss-assessment-schema.php',
+        'records_url'   => 'panss-assessment-records.php',
+        'report_url'    => 'panss-assessment-score.php?id=',
+        'max_score'     => 210,
         'higher_better' => false,
-        'columns'     => ['Positive', 'Negative', 'General', 'Composite'],
+        'profile_title' => 'PANSS Domain Profile',
+        'columns'       => ['Positive', 'Negative', 'General', 'Composite'],
     ],
     'ace' => [
-        'code'        => 'ACE-III',
-        'full_title'  => 'ACE-III Longitudinal Session Report',
-        'subtitle'    => "Addenbrooke's Cognitive Examination Trajectory",
-        'source'      => 'dedicated',
-        'table'       => 'ace_iii_assessments',
-        'schema_file' => 'ace-iii-assessment-schema.php',
-        'records_url' => 'ace-iii-assessment-records.php',
-        'report_url'  => 'ace-iii-assessment-score.php?id=',
-        'max_score'   => 100,
+        'code'          => 'ACE-III',
+        'full_title'    => 'ACE-III Longitudinal Session Report',
+        'subtitle'      => "Addenbrooke's Cognitive Examination Trajectory",
+        'source'        => 'dedicated',
+        'table'         => 'ace_iii_assessments',
+        'schema_file'   => 'ace-iii-assessment-schema.php',
+        'records_url'   => 'ace-iii-assessment-records.php',
+        'report_url'    => 'ace-iii-assessment-score.php?id=',
+        'max_score'     => 100,
         'higher_better' => true,
-        'columns'     => ['Attn /18', 'Mem /26', 'Flu /14', 'Lang /26', 'Visuo /16', 'Status'],
+        'profile_title' => 'ACE-III Cognitive Domains',
+        'columns'       => ['Attn /18', 'Mem /26', 'Flu /14', 'Lang /26', 'Visuo /16', 'Status'],
     ],
     'bai' => [
         'code'          => 'BAI',
@@ -58,6 +61,7 @@ $ASSESSMENT_CONFIGS = [
         'report_url'    => 'bai-assessment-score.php?id=',
         'max_score'     => 63,
         'higher_better' => false,
+        'profile_title' => 'BAI Anxiety Severity Distribution',
         'columns'       => ['Severity'],
     ],
     'bdi' => [
@@ -72,33 +76,36 @@ $ASSESSMENT_CONFIGS = [
         'report_url'    => 'bdi-assessment-score.php?id=',
         'max_score'     => 63,
         'higher_better' => false,
+        'profile_title' => 'BDI Depression Severity Distribution',
         'columns'       => ['Severity'],
     ],
     'bprs' => [
-        'code'        => 'BPRS',
-        'full_title'  => 'BPRS Longitudinal Session Report',
-        'subtitle'    => 'Brief Psychiatric Rating Scale Trajectory',
-        'source'      => 'dedicated',
-        'table'       => 'bprs_assessments',
-        'schema_file' => 'bprs-assessment-schema.php',
-        'records_url' => 'bprs-assessment-records.php',
-        'report_url'  => 'bprs-assessment-score.php?id=',
-        'max_score'   => 126,
+        'code'          => 'BPRS',
+        'full_title'    => 'BPRS Longitudinal Session Report',
+        'subtitle'      => 'Brief Psychiatric Rating Scale Trajectory',
+        'source'        => 'dedicated',
+        'table'         => 'bprs_assessments',
+        'schema_file'   => 'bprs-assessment-schema.php',
+        'records_url'   => 'bprs-assessment-records.php',
+        'report_url'    => 'bprs-assessment-score.php?id=',
+        'max_score'     => 126,
         'higher_better' => false,
-        'columns'     => ['Severity'],
+        'profile_title' => 'BPRS Score Breakdown',
+        'columns'       => ['Items Evaluated', 'Symptoms Present'],
     ],
     'ymrs' => [
-        'code'        => 'YMRS',
-        'full_title'  => 'YMRS Longitudinal Session Report',
-        'subtitle'    => 'Young Mania Rating Scale Trajectory',
-        'source'      => 'dedicated',
-        'table'       => 'ymrs_assessments',
-        'schema_file' => 'ymrs-assessment-schema.php',
-        'records_url' => 'ymrs-assessment-records.php',
-        'report_url'  => 'ymrs-assessment-score.php?id=',
-        'max_score'   => 60,
+        'code'          => 'YMRS',
+        'full_title'    => 'YMRS Longitudinal Session Report',
+        'subtitle'      => 'Young Mania Rating Scale Trajectory',
+        'source'        => 'dedicated',
+        'table'         => 'ymrs_assessments',
+        'schema_file'   => 'ymrs-assessment-schema.php',
+        'records_url'   => 'ymrs-assessment-records.php',
+        'report_url'    => 'ymrs-assessment-score.php?id=',
+        'max_score'     => 60,
         'higher_better' => false,
-        'columns'     => ['Severity'],
+        'profile_title' => 'YMRS Mania Severity Distribution',
+        'columns'       => ['Severity'],
     ],
 ];
 
@@ -107,7 +114,7 @@ if ($raw_type === 'ace-iii' || $raw_type === 'ace_iii') {
     $raw_type = 'ace';
 }
 
-$cfg = $ASSESSMENT_CONFIGS[$raw_type] ?? null;
+$cfg        = $ASSESSMENT_CONFIGS[$raw_type] ?? null;
 $patient_id = filter_var($_GET['patient_id'] ?? null, FILTER_VALIDATE_INT);
 
 if ($current_role === 2) {
@@ -115,7 +122,7 @@ if ($current_role === 2) {
 }
 
 $page_title = ($cfg ? $cfg['code'] . ' Session Report' : 'Session Report') . ' - Vimhans Academic';
-$sessions = [];
+$sessions   = [];
 $load_error = '';
 
 if (!$cfg) {
@@ -133,14 +140,17 @@ if (!$cfg) {
 
     if (($cfg['source'] ?? 'dedicated') === 'responses') {
         $target_assessment_id = (int) $cfg['assessment_id'];
-        $assignment_filter = '';
         $stmt = $conn->prepare(
             "SELECT ar.*,
                     COALESCE(NULLIF(ar.assessment_date, '0000-00-00'), DATE(aa.assigned_date)) AS assessment_date,
                     TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(NULLIF(u.last_name, '.'), ''))) AS patient_name,
+                    u.email AS patient_email,
+                    u.phone AS patient_phone,
+                    u.gender AS patient_gender,
+                    u.age AS patient_age,
                     '' AS clinician_name
              FROM assessment_responses ar
-             INNER JOIN assigned_assessments aa ON aa.id = ar.assignment_id AND aa.assessment_id = ?{$assignment_filter}
+             INNER JOIN assigned_assessments aa ON aa.id = ar.assignment_id AND aa.assessment_id = ?
              INNER JOIN users u ON u.id = ar.patient_id
                  AND u.role_id = 2
                  AND u.patient_id = " . PATIENT_SCOPE_ID . "
@@ -151,17 +161,20 @@ if (!$cfg) {
             $stmt->bind_param('ii', $target_assessment_id, $patient_id);
         }
     } else {
-        $clinician_filter = '';
         $stmt = $conn->prepare(
             "SELECT p.*,
                     TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(NULLIF(u.last_name, '.'), ''))) AS patient_name,
+                    u.email AS patient_email,
+                    u.phone AS patient_phone,
+                    u.gender AS patient_gender,
+                    u.age AS patient_age,
                     TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(NULLIF(c.last_name, '.'), ''))) AS clinician_name
              FROM {$table} p
              INNER JOIN users u ON u.id = p.patient_id
                  AND u.role_id = 2
                  AND u.patient_id = " . PATIENT_SCOPE_ID . "
              LEFT JOIN users c ON c.id = p.clinician_id
-             WHERE p.patient_id = ?{$clinician_filter}
+             WHERE p.patient_id = ?
              ORDER BY COALESCE(NULLIF(p.session_number, 0), 999999) ASC, p.assessment_date ASC, p.id ASC"
         );
         if ($stmt) {
@@ -195,7 +208,7 @@ if (!$cfg) {
 /* =========================================================
    2. SEVERITY / INTERPRETATION HELPER
    ========================================================= */
-function session_rep_interpretation($type, $total)
+function session_rep_interpretation(string $type, int $total): array
 {
     if ($type === 'ace') {
         if ($total >= 88) return ['Normal', 'sr-pill-pos'];
@@ -231,38 +244,42 @@ function session_rep_interpretation($type, $total)
 }
 
 /* =========================================================
-   3. PREPARE VIEW DATA & TRAJECTORY METRICS
+   3. PREPARE PATIENT DETAILS, ALL-SESSIONS PIE & TREND DATA
    ========================================================= */
-$patient_name = '';
-$latest_clinician = '';
-$demographics_list = [];
-$total_sessions = count($sessions);
-$session_rows = [];
-$chart_payload = [];
-$sum_total_scores = 0;
-$first_total = 0;
-$first_date_str = '—';
-$latest_total = 0;
-$latest_date_str = '—';
-$min_record = ['score' => null, 'label' => '—', 'date' => '—'];
-$max_record = ['score' => null, 'label' => '—', 'date' => '—'];
-$date_range_text = '—';
-$max_score = $cfg ? (int) $cfg['max_score'] : 100;
-$higher_better = $cfg ? (bool) ($cfg['higher_better'] ?? false) : false;
+$patient_name      = '';
+$latest_clinician  = '';
+$patient_details   = [];
+$total_sessions    = count($sessions);
+$session_rows      = [];
+$chart_payload     = [];
+$profile_views     = [];
+$sum_total_scores  = 0;
+$first_total       = 0;
+$first_date_str    = '—';
+$latest_total      = 0;
+$latest_date_str   = '—';
+$min_record        = ['score' => null, 'label' => '—', 'date' => '—'];
+$max_record        = ['score' => null, 'label' => '—', 'date' => '—'];
+$date_range_text   = '—';
+$max_score         = $cfg ? (int) $cfg['max_score'] : 100;
+$higher_better     = $cfg ? (bool) ($cfg['higher_better'] ?? false) : false;
+
+$panss_sums  = ['p' => 0, 'n' => 0, 'g' => 0];
+$ace_sums    = ['attn' => 0, 'mem' => 0, 'flu' => 0, 'lang' => 0, 'vis' => 0];
+$band_counts = [];
 
 if (!empty($sessions) && $cfg) {
-    $first_session = $sessions[0];
-    $latest_session = $sessions[$total_sessions - 1];
-
-    $patient_name = trim((string) ($latest_session['patient_name'] ?? '')) ?: 'Unknown patient';
+    $first_session    = $sessions[0];
+    $latest_session   = $sessions[$total_sessions - 1];
+    $patient_name     = trim((string) ($latest_session['patient_name'] ?? '')) ?: 'Unknown Patient';
     $latest_clinician = trim((string) ($latest_session['clinician_name'] ?? '')) ?: 'Clinical Evaluator';
 
-    $first_date_str = !empty($first_session['assessment_date']) ? date('d M Y', strtotime($first_session['assessment_date'])) : '—';
+    $first_date_str  = !empty($first_session['assessment_date']) ? date('d M Y', strtotime($first_session['assessment_date'])) : '—';
     $latest_date_str = !empty($latest_session['assessment_date']) ? date('d M Y', strtotime($latest_session['assessment_date'])) : '—';
     $date_range_text = $total_sessions === 1 ? $latest_date_str : ($first_date_str . ' – ' . $latest_date_str);
 
-    // Demographics from latest session
-    $decoded_demo = json_decode((string) ($latest_session['demographic_data'] ?? ''), true);
+    // Fallback demographics if users table fields are empty
+    $decoded_demo    = json_decode((string) ($latest_session['demographic_data'] ?? ''), true);
     $normalized_demo = (function_exists('assessment_demographics_normalize') && is_array($decoded_demo))
         ? assessment_demographics_normalize($decoded_demo)
         : (is_array($decoded_demo) ? $decoded_demo : []);
@@ -270,51 +287,81 @@ if (!empty($sessions) && $cfg) {
     $get_demo = static function (array $keys) use ($normalized_demo): string {
         foreach ($keys as $k) {
             if (!isset($normalized_demo[$k])) continue;
-            $v = $normalized_demo[$k];
+            $v   = $normalized_demo[$k];
             $str = is_array($v) ? implode(', ', array_filter($v)) : trim((string) $v);
             if ($str !== '') return $str;
         }
-        return '—';
+        return '';
     };
 
-    $age_val = $get_demo(['age']);
-    $gender_val = $get_demo(['gender', 'sex']);
-    $age_gender_combined = $get_demo(['age_gender', 'age_/_gender']);
-    if ($age_gender_combined === '—') {
-        $parts = array_filter([$age_val !== '—' ? $age_val : '', $gender_val !== '—' ? $gender_val : '']);
-        $age_gender_combined = !empty($parts) ? implode(' / ', $parts) : '—';
+    $p_email         = trim((string) ($latest_session['patient_email'] ?? '')) ?: ($get_demo(['email']) ?: '—');
+    $p_phone         = trim((string) ($latest_session['patient_phone'] ?? '')) ?: ($get_demo(['contact_no', 'contact_number', 'phone']) ?: '—');
+    $p_gender        = trim((string) ($latest_session['patient_gender'] ?? '')) ?: $get_demo(['gender', 'sex']);
+    $p_age           = !empty($latest_session['patient_age']) ? (string) ((int) $latest_session['patient_age']) . ' yrs' : $get_demo(['age']);
+    $p_gender_disp   = $p_gender !== '' ? ucfirst(strtolower($p_gender)) : '';
+    $age_gender_disp = trim(implode(' / ', array_filter([$p_age, $p_gender_disp]))) ?: '—';
+
+    // Clean Patient-Only Top Header Details
+    $patient_details = [
+        ['label' => 'Patient Name', 'value' => $patient_name,    'icon' => 'bi-person-fill'],
+        ['label' => 'Email',        'value' => $p_email,         'icon' => 'bi-envelope-fill'],
+        ['label' => 'Contact No',   'value' => $p_phone,         'icon' => 'bi-telephone-fill'],
+        ['label' => 'Age / Gender', 'value' => $age_gender_disp, 'icon' => 'bi-gender-ambiguous'],
+    ];
+
+    if ($raw_type === 'bai') {
+        $band_defs = [
+            ['label' => 'Low Anxiety',        'short' => 'Low',        'range' => '0–21',  'color' => '#22c55e', 'span' => 21],
+            ['label' => 'Moderate Anxiety',   'short' => 'Moderate',   'range' => '22–35', 'color' => '#eab308', 'span' => 14],
+            ['label' => 'Concerning Anxiety', 'short' => 'Concerning', 'range' => '36–63', 'color' => '#ef4444', 'span' => 28],
+        ];
+    } elseif ($raw_type === 'bdi') {
+        $band_defs = [
+            ['label' => 'Normal',           'short' => 'Normal',      'range' => '0–10',  'color' => '#22c55e', 'span' => 10],
+            ['label' => 'Mild',             'short' => 'Mild',        'range' => '11–16', 'color' => '#16a34a', 'span' => 6],
+            ['label' => 'Borderline',       'short' => 'Borderline',  'range' => '17–20', 'color' => '#ec4899', 'span' => 4],
+            ['label' => 'Moderate',         'short' => 'Moderate',    'range' => '21–30', 'color' => '#eab308', 'span' => 10],
+            ['label' => 'Severe',           'short' => 'Severe',      'range' => '31–40', 'color' => '#ef4444', 'span' => 10],
+            ['label' => 'Extremely Severe', 'short' => 'Ext. Severe', 'range' => '41–63', 'color' => '#dc2626', 'span' => 23],
+        ];
+    } elseif ($raw_type === 'ymrs') {
+        $band_defs = [
+            ['label' => 'Normal / Remission', 'short' => 'Remission', 'range' => '0–12',  'color' => '#0f766e', 'span' => 12],
+            ['label' => 'Minimal / Mild',     'short' => 'Minimal',   'range' => '13–19', 'color' => '#d97706', 'span' => 7],
+            ['label' => 'Moderate Mania',     'short' => 'Moderate',  'range' => '20–25', 'color' => '#ea580c', 'span' => 6],
+            ['label' => 'Severe Mania',       'short' => 'Severe',    'range' => '26–60', 'color' => '#dc2626', 'span' => 35],
+        ];
+    } else {
+        $band_defs = [];
     }
 
-    $demographics_list = [
-        'Client Name'       => $patient_name,
-        'UHID'              => $get_demo(['uhid']),
-        'Age / Gender'      => $age_gender_combined,
-        'Contact No'        => $get_demo(['contact_no', 'contact_number', 'phone']),
-        'Assessment Period' => $date_range_text,
-        'Consultant'        => $get_demo(['consultant']),
-        'Caregiver'         => $get_demo(['caregiver_name']),
-        'Evaluator'         => $latest_clinician,
-    ];
+    foreach ($band_defs as $bi => $bd) {
+        $band_counts[$bi] = 0;
+    }
 
     $prev_score = null;
 
     foreach ($sessions as $idx => $s) {
-        $sess_num = (int) ($s['session_number'] ?? 0) > 0 ? (int) $s['session_number'] : ($idx + 1);
-        $short_label = 'S' . $sess_num;
-        $label = 'Session #' . $sess_num;
-        $date_disp = !empty($s['assessment_date']) ? date('d M Y', strtotime($s['assessment_date'])) : '—';
-
-        $extra_cells = [];
-        $sub_meta = '';
+        $sess_num        = (int) ($s['session_number'] ?? 0) > 0 ? (int) $s['session_number'] : ($idx + 1);
+        $short_label     = 'S' . $sess_num;
+        $label           = 'Session #' . $sess_num;
+        $view_key        = 's_' . $sess_num . '_' . $idx;
+        $date_disp       = !empty($s['assessment_date']) ? date('d M Y', strtotime($s['assessment_date'])) : '—';
+        $extra_cells     = [];
+        $sub_meta        = '';
         $can_view_report = true;
 
         if ($raw_type === 'panss') {
-            $p = max(0, (int) ($s['positive_score'] ?? 0));
-            $n = max(0, (int) ($s['negative_score'] ?? 0));
-            $g = max(0, (int) ($s['general_score'] ?? 0));
-            $comp = (int) ($s['composite_score'] ?? 0);
+            $p           = max(0, (int) ($s['positive_score'] ?? 0));
+            $n           = max(0, (int) ($s['negative_score'] ?? 0));
+            $g           = max(0, (int) ($s['general_score'] ?? 0));
+            $comp        = (int) ($s['composite_score'] ?? ($p - $n));
             $total_score = $p + $n + $g;
-            $comp_cls = $comp > 0 ? 'sr-pill-pos' : ($comp < 0 ? 'sr-pill-neg' : 'sr-pill-neutral');
+            $comp_cls    = $comp > 0 ? 'sr-pill-pos' : ($comp < 0 ? 'sr-pill-neg' : 'sr-pill-neutral');
+
+            $panss_sums['p'] += $p;
+            $panss_sums['n'] += $n;
+            $panss_sums['g'] += $g;
 
             $extra_cells = [
                 '<span class="sr-pill sr-pill-p">' . $p . ' / 49</span>',
@@ -323,16 +370,34 @@ if (!empty($sessions) && $cfg) {
                 '<span class="sr-pill ' . $comp_cls . '">' . ($comp > 0 ? '+' : '') . $comp . '</span>',
             ];
             $sub_meta = "P: {$p} | N: {$n} | G: {$g} | Comp: " . ($comp > 0 ? '+' : '') . $comp;
+
+            $profile_views[$view_key] = [
+                'option_label' => $label . ' (' . $date_disp . ')',
+                'center_main'  => (string) $total_score,
+                'center_sub'   => '/ ' . $max_score,
+                'center_note'  => $label,
+                'segments'     => [
+                    ['label' => 'Positive symptoms',       'callout' => 'Positive (' . $p . ')', 'value' => $p, 'display' => $p . ' / 49',  'color' => '#4f46e5', 'active' => false],
+                    ['label' => 'Negative symptoms',       'callout' => 'Negative (' . $n . ')', 'value' => $n, 'display' => $n . ' / 49',  'color' => '#0ea5e9', 'active' => false],
+                    ['label' => 'General psychopathology', 'callout' => 'General (' . $g . ')',  'value' => $g, 'display' => $g . ' / 112', 'color' => '#0f766e', 'active' => false],
+                ],
+            ];
         } elseif ($raw_type === 'ace') {
-            $total_score = max(0, (int) ($s['total_score'] ?? 0));
-            $attn = (int) ($s['attention_score'] ?? 0);
-            $mem  = (int) ($s['memory_score'] ?? 0);
-            $flu  = (int) ($s['fluency_score'] ?? 0);
-            $lang = (int) ($s['language_score'] ?? 0);
-            $vis  = (int) ($s['visuospatial_score'] ?? 0);
-            $st   = strtolower(trim((string) ($s['status'] ?? 'Pending')));
+            $total_score     = max(0, (int) ($s['total_score'] ?? 0));
+            $attn            = (int) ($s['attention_score'] ?? 0);
+            $mem             = (int) ($s['memory_score'] ?? 0);
+            $flu             = (int) ($s['fluency_score'] ?? 0);
+            $lang            = (int) ($s['language_score'] ?? 0);
+            $vis             = (int) ($s['visuospatial_score'] ?? 0);
+            $st              = strtolower(trim((string) ($s['status'] ?? 'Pending')));
             $can_view_report = ($st === 'success');
-            $st_cls = $st === 'success' ? 'sr-pill-pos' : ($st === 'draft' ? 'sr-pill-neutral' : 'sr-pill-warn');
+            $st_cls          = $st === 'success' ? 'sr-pill-pos' : ($st === 'draft' ? 'sr-pill-neutral' : 'sr-pill-warn');
+
+            $ace_sums['attn'] += $attn;
+            $ace_sums['mem']  += $mem;
+            $ace_sums['flu']  += $flu;
+            $ace_sums['lang'] += $lang;
+            $ace_sums['vis']  += $vis;
 
             $extra_cells = [
                 '<span class="sr-pill sr-pill-p">' . $attn . '</span>',
@@ -343,16 +408,97 @@ if (!empty($sessions) && $cfg) {
                 '<span class="sr-pill ' . $st_cls . '">' . ucfirst($st) . '</span>',
             ];
             $sub_meta = "Attn: {$attn} | Mem: {$mem} | Flu: {$flu} | Lang: {$lang} | Visuo: {$vis}";
+
+            $profile_views[$view_key] = [
+                'option_label' => $label . ' (' . $date_disp . ')',
+                'center_main'  => (string) $total_score,
+                'center_sub'   => '/ ' . $max_score,
+                'center_note'  => $label,
+                'segments'     => [
+                    ['label' => 'Attention & Orientation', 'callout' => 'Attention (' . $attn . ')',    'value' => $attn, 'display' => $attn . ' / 18', 'color' => '#0ea5e9', 'active' => false],
+                    ['label' => 'Memory',                  'callout' => 'Memory (' . $mem . ')',        'value' => $mem,  'display' => $mem . ' / 26',  'color' => '#8b5cf6', 'active' => false],
+                    ['label' => 'Fluency',                 'callout' => 'Fluency (' . $flu . ')',       'value' => $flu,  'display' => $flu . ' / 14',  'color' => '#14b8a6', 'active' => false],
+                    ['label' => 'Language',                'callout' => 'Language (' . $lang . ')',     'value' => $lang, 'display' => $lang . ' / 26', 'color' => '#f59e0b', 'active' => false],
+                    ['label' => 'Visuospatial',            'callout' => 'Visuospatial (' . $vis . ')',  'value' => $vis,  'display' => $vis . ' / 16',  'color' => '#ef4444', 'active' => false],
+                ],
+            ];
         } else {
             $total_score = max(0, (int) ($s['total_score'] ?? 0));
             list($interp_label, $interp_cls) = session_rep_interpretation($raw_type, $total_score);
             if (!empty($s['status_text'])) {
                 $interp_label = trim((string) $s['status_text']);
             }
-            $extra_cells = [
-                '<span class="sr-pill ' . $interp_cls . '">' . session_rep_escape($interp_label) . '</span>',
-            ];
-            $sub_meta = $interp_label;
+
+            if ($raw_type === 'bprs') {
+                $decoded_item_scores = json_decode((string) ($s['score_data'] ?? ''), true);
+                $decoded_item_scores = is_array($decoded_item_scores) ? $decoded_item_scores : [];
+                $rated_items         = 0;
+                $symptoms_present    = 0;
+                foreach ($decoded_item_scores as $item_field => $item_score) {
+                    if (preg_match('/^q(?:[1-9]|1[0-8])_/', (string) $item_field) && is_numeric($item_score) && (int) $item_score > 0) {
+                        $rated_items++;
+                        if ((int) $item_score > 1) {
+                            $symptoms_present++;
+                        }
+                    }
+                }
+                $extra_cells = [
+                    '<span class="sr-pill sr-pill-info">' . $rated_items . ' / 18</span>',
+                    '<span class="sr-pill sr-pill-warn">' . $symptoms_present . ' / 18</span>',
+                ];
+                $sub_meta      = "Items evaluated: {$rated_items}/18 | Symptoms present: {$symptoms_present}";
+                $profile_total = max(0, min($max_score, $total_score));
+
+                $profile_views[$view_key] = [
+                    'option_label' => $label . ' (' . $date_disp . ')',
+                    'center_main'  => (string) $total_score,
+                    'center_sub'   => '/ ' . $max_score,
+                    'center_note'  => $label,
+                    'segments'     => [
+                        ['label' => 'BPRS total score',      'callout' => 'Score (' . $profile_total . ')',                  'value' => $profile_total,              'display' => $profile_total . ' / ' . $max_score, 'color' => '#0f766e', 'active' => true],
+                        ['label' => 'Remaining scale range', 'callout' => 'Remaining (' . ($max_score - $profile_total) . ')', 'value' => $max_score - $profile_total, 'display' => ($max_score - $profile_total) . ' pts', 'color' => '#e2e8f0', 'active' => false],
+                    ],
+                ];
+            } else {
+                $extra_cells = [
+                    '<span class="sr-pill ' . $interp_cls . '">' . session_rep_escape($interp_label) . '</span>',
+                ];
+                $sub_meta = $interp_label;
+
+                if ($raw_type === 'bai') {
+                    $active_band = $total_score <= 21 ? 0 : ($total_score <= 35 ? 1 : 2);
+                } elseif ($raw_type === 'bdi') {
+                    if ($total_score <= 10) $active_band = 0;
+                    elseif ($total_score <= 16) $active_band = 1;
+                    elseif ($total_score <= 20) $active_band = 2;
+                    elseif ($total_score <= 30) $active_band = 3;
+                    elseif ($total_score <= 40) $active_band = 4;
+                    else $active_band = 5;
+                } else {
+                    $active_band = $total_score >= 26 ? 3 : ($total_score >= 20 ? 2 : ($total_score >= 13 ? 1 : 0));
+                }
+
+                $band_counts[$active_band] = ($band_counts[$active_band] ?? 0) + 1;
+
+                $sess_segments = [];
+                foreach ($band_defs as $bi => $bd) {
+                    $sess_segments[] = [
+                        'label'   => $bd['label'],
+                        'callout' => $bd['short'] . ' (' . $bd['range'] . ')',
+                        'value'   => $bd['span'],
+                        'display' => $bd['range'],
+                        'color'   => $bd['color'],
+                        'active'  => ($bi === $active_band),
+                    ];
+                }
+                $profile_views[$view_key] = [
+                    'option_label' => $label . ' (' . $date_disp . ')',
+                    'center_main'  => (string) $total_score,
+                    'center_sub'   => '/ ' . $max_score,
+                    'center_note'  => $interp_label,
+                    'segments'     => $sess_segments,
+                ];
+            }
         }
 
         $delta_prev = ($prev_score !== null) ? ($total_score - $prev_score) : null;
@@ -389,12 +535,88 @@ if (!empty($sessions) && $cfg) {
             'can_view_report' => $can_view_report,
         ];
     }
+
+    // Build DEFAULT "All Sessions (Overall)" Doughnut View
+    $avg_total_calc = round($sum_total_scores / $total_sessions, 1);
+
+    if ($raw_type === 'panss') {
+        $mp = round($panss_sums['p'] / $total_sessions, 1);
+        $mn = round($panss_sums['n'] / $total_sessions, 1);
+        $mg = round($panss_sums['g'] / $total_sessions, 1);
+        $all_view = [
+            'option_label' => 'All Sessions (' . $total_sessions . ' Avg)',
+            'center_main'  => (string) $avg_total_calc,
+            'center_sub'   => 'Mean / ' . $max_score,
+            'center_note'  => $total_sessions . ' Sessions',
+            'segments'     => [
+                ['label' => 'Positive symptoms (Avg)',       'callout' => 'Positive (' . $mp . ')', 'value' => $mp, 'display' => $mp . ' / 49',  'color' => '#4f46e5', 'active' => false],
+                ['label' => 'Negative symptoms (Avg)',       'callout' => 'Negative (' . $mn . ')', 'value' => $mn, 'display' => $mn . ' / 49',  'color' => '#0ea5e9', 'active' => false],
+                ['label' => 'General psychopathology (Avg)', 'callout' => 'General (' . $mg . ')',  'value' => $mg, 'display' => $mg . ' / 112', 'color' => '#0f766e', 'active' => false],
+            ],
+        ];
+    } elseif ($raw_type === 'ace') {
+        $ma = round($ace_sums['attn'] / $total_sessions, 1);
+        $mm = round($ace_sums['mem'] / $total_sessions, 1);
+        $mf = round($ace_sums['flu'] / $total_sessions, 1);
+        $ml = round($ace_sums['lang'] / $total_sessions, 1);
+        $mv = round($ace_sums['vis'] / $total_sessions, 1);
+        $all_view = [
+            'option_label' => 'All Sessions (' . $total_sessions . ' Avg)',
+            'center_main'  => (string) $avg_total_calc,
+            'center_sub'   => 'Mean / ' . $max_score,
+            'center_note'  => $total_sessions . ' Sessions',
+            'segments'     => [
+                ['label' => 'Attention & Orientation (Avg)', 'callout' => 'Attention (' . $ma . ')',    'value' => $ma, 'display' => $ma . ' / 18', 'color' => '#0ea5e9', 'active' => false],
+                ['label' => 'Memory (Avg)',                  'callout' => 'Memory (' . $mm . ')',       'value' => $mm, 'display' => $mm . ' / 26', 'color' => '#8b5cf6', 'active' => false],
+                ['label' => 'Fluency (Avg)',                 'callout' => 'Fluency (' . $mf . ')',      'value' => $mf, 'display' => $mf . ' / 14', 'color' => '#14b8a6', 'active' => false],
+                ['label' => 'Language (Avg)',                'callout' => 'Language (' . $ml . ')',     'value' => $ml, 'display' => $ml . ' / 26', 'color' => '#f59e0b', 'active' => false],
+                ['label' => 'Visuospatial (Avg)',            'callout' => 'Visuospatial (' . $mv . ')', 'value' => $mv, 'display' => $mv . ' / 16', 'color' => '#ef4444', 'active' => false],
+            ],
+        ];
+    } elseif ($raw_type === 'bprs') {
+        $mean_clamped = max(0, min($max_score, $avg_total_calc));
+        $rem_mean     = round($max_score - $mean_clamped, 1);
+        $all_view = [
+            'option_label' => 'All Sessions (' . $total_sessions . ' Avg)',
+            'center_main'  => (string) $avg_total_calc,
+            'center_sub'   => 'Mean / ' . $max_score,
+            'center_note'  => $total_sessions . ' Sessions',
+            'segments'     => [
+                ['label' => 'BPRS mean score',       'callout' => 'Mean (' . $mean_clamped . ')',  'value' => $mean_clamped, 'display' => $mean_clamped . ' / ' . $max_score, 'color' => '#0f766e', 'active' => true],
+                ['label' => 'Remaining scale range', 'callout' => 'Remaining (' . $rem_mean . ')', 'value' => $rem_mean,     'display' => $rem_mean . ' pts',                   'color' => '#e2e8f0', 'active' => false],
+            ],
+        ];
+    } else {
+        $dist_segments = [];
+        foreach ($band_defs as $bi => $bd) {
+            $cnt = (int) ($band_counts[$bi] ?? 0);
+            $pct = $total_sessions > 0 ? round(($cnt / $total_sessions) * 100) : 0;
+            $dist_segments[] = [
+                'label'   => $bd['label'] . ' (' . $bd['range'] . ')',
+                'callout' => $bd['short'] . ' (' . $cnt . ')',
+                'value'   => $cnt,
+                'display' => $cnt . ' session' . ($cnt === 1 ? '' : 's') . ' (' . $pct . '%)',
+                'color'   => $bd['color'],
+                'active'  => $cnt > 0,
+            ];
+        }
+        $all_view = [
+            'option_label' => 'All Sessions (' . $total_sessions . ' Total)',
+            'center_main'  => (string) $total_sessions,
+            'center_sub'   => 'Sessions',
+            'center_note'  => 'Mean: ' . $avg_total_calc . '/' . $max_score,
+            'segments'     => $dist_segments,
+        ];
+    }
+
+    $profile_views = array_merge(['all' => $all_view], $profile_views);
 }
 
-$avg_total = $total_sessions > 0 ? round($sum_total_scores / $total_sessions, 1) : 0;
+$avg_total     = $total_sessions > 0 ? round($sum_total_scores / $total_sessions, 1) : 0;
 $overall_delta = $latest_total - $first_total;
-$is_improved = $higher_better ? ($overall_delta > 0) : ($overall_delta < 0);
-$is_worsened = $higher_better ? ($overall_delta < 0) : ($overall_delta > 0);
+$is_improved   = $higher_better ? ($overall_delta > 0) : ($overall_delta < 0);
+$is_worsened   = $higher_better ? ($overall_delta < 0) : ($overall_delta > 0);
+$default_view  = $profile_views['all'] ?? null;
 
 require 'layout/base.php';
 ?>
@@ -411,37 +633,38 @@ require 'layout/base.php';
         --sr-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.06), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
     }
 
-    .sr-page { max-width: 1200px; margin: 0 auto; padding: 20px 16px 48px; color: var(--sr-text); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    .sr-page { max-width: 1200px; margin: 0 auto; padding: 18px 14px 48px; color: var(--sr-text); font-family: 'Inter', system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 
     /* Top Bar */
-    .sr-topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+    .sr-topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
     .sr-btn { display: inline-flex; align-items: center; gap: 7px; padding: 8px 15px; border-radius: 9px; font-size: 13px; font-weight: 700; text-decoration: none; cursor: pointer; transition: all 0.16s ease; }
     .sr-btn-back { border: 1px solid #cbd5e1; background: #fff; color: #334155; }
     .sr-btn-back:hover { background: #f8fafc; color: var(--sr-text); border-color: #94a3b8; }
     .sr-btn-print { border: 1px solid var(--sr-primary); background: var(--sr-primary); color: #fff; box-shadow: 0 2px 8px rgba(15, 118, 110, 0.22); }
-    .sr-btn-print:hover { background: var(--sr-primary-dark); color: #fff; transform: translateY(-1px); }
+    .sr-btn-print:hover { background: var(--sr-primary-dark); color: #fff; }
 
-    /* Compact Executive Header */
-    .sr-hero { position: relative; overflow: hidden; padding: 22px 24px; border-radius: 14px; background: linear-gradient(135deg, #0f3f3c 0%, #0f766e 55%, #0891b2 100%); color: #fff; box-shadow: 0 12px 28px -8px rgba(15, 118, 110, 0.30); }
-    .sr-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+    /* Executive Hero Header */
+    .sr-hero { padding: 20px 22px; border-radius: 14px; background: linear-gradient(135deg, #0f3f3c 0%, #0f766e 55%, #0891b2 100%); color: #fff; box-shadow: 0 12px 28px -8px rgba(15, 118, 110, 0.30); }
+    .sr-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
     .sr-eyebrow { display: inline-flex; padding: 3px 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.15); color: #ccfbf1; font-size: 10.5px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 6px; }
-    .sr-hero h1 { margin: 0; font-size: clamp(21px, 3vw, 27px); font-weight: 800; letter-spacing: -0.02em; }
+    .sr-hero h1 { margin: 0; font-size: clamp(19px, 2.8vw, 26px); font-weight: 800; letter-spacing: -0.02em; }
     .sr-subtitle { margin: 4px 0 0; color: #ccfbf1; font-size: 13px; }
-    .sr-hero-pill { display: inline-flex; align-items: center; gap: 7px; padding: 6px 14px; border-radius: 999px; background: rgba(255, 255, 255, 0.18); border: 1px solid rgba(255, 255, 255, 0.28); color: #fff; font-size: 12.5px; font-weight: 800; white-space: nowrap; }
+    .sr-hero-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .sr-hero-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 13px; border-radius: 999px; background: rgba(255, 255, 255, 0.18); border: 1px solid rgba(255, 255, 255, 0.28); color: #fff; font-size: 12px; font-weight: 700; white-space: nowrap; }
 
-    /* 4-Column Compact Demographics */
-    .sr-demo-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 10px; margin-top: 16px; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.18); }
-    .sr-demo-item { background: rgba(255, 255, 255, 0.10); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; padding: 7px 11px; }
-    .sr-demo-item span { display: block; font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #ccfbf1; opacity: 0.9; }
-    .sr-demo-item strong { display: block; margin-top: 2px; font-size: 12.5px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    /* Clean 4-Column Patient Details Strip */
+    .sr-demo-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 16px; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.18); }
+    .sr-demo-item { background: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px; padding: 9px 12px; min-width: 0; }
+    .sr-demo-item span { display: flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #ccfbf1; opacity: 0.92; }
+    .sr-demo-item strong { display: block; margin-top: 3px; font-size: 13px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-    /* 4-Column Clinical Milestones Strip */
-    .sr-kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 16px; }
+    /* 4-Column KPI Strip */
+    .sr-kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
     .sr-kpi { background: #fff; border: 1px solid var(--sr-border); border-radius: 12px; padding: 14px 16px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03); border-top: 3px solid var(--kpi-accent, var(--sr-primary)); }
     .sr-kpi-label { display: block; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--sr-muted); }
     .sr-kpi-val { display: flex; align-items: baseline; gap: 5px; margin-top: 5px; flex-wrap: wrap; }
-    .sr-kpi-val strong { font-size: 24px; font-weight: 800; line-height: 1; color: var(--sr-text); }
-    .sr-kpi-val span { font-size: 12.5px; font-weight: 700; color: #94a3b8; }
+    .sr-kpi-val strong { font-size: 23px; font-weight: 800; line-height: 1; color: var(--sr-text); font-variant-numeric: tabular-nums; }
+    .sr-kpi-val span { font-size: 12px; font-weight: 700; color: #94a3b8; }
     .sr-kpi-sub { display: block; margin-top: 5px; font-size: 11px; color: var(--sr-muted); }
 
     /* Delta Badges */
@@ -450,26 +673,41 @@ require 'layout/base.php';
     .sr-delta-bad { background: #fee2e2; color: #991b1b; }
     .sr-delta-flat { background: #f1f5f9; color: #475569; }
 
-    /* Standard Section Card */
-    .sr-card { background: #fff; border: 1px solid var(--sr-border); border-radius: 14px; box-shadow: var(--sr-shadow); overflow: hidden; margin-top: 18px; }
-    .sr-card-head { background: linear-gradient(to right, #f8fafc, #f1f5f9); border-bottom: 1px solid var(--sr-border); border-left: 4px solid var(--sr-primary); padding: 11px 18px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    /* Section Card */
+    .sr-card { background: #fff; border: 1px solid var(--sr-border); border-radius: 14px; box-shadow: var(--sr-shadow); overflow: hidden; margin-top: 16px; }
+    .sr-card-head { background: linear-gradient(to right, #f8fafc, #f1f5f9); border-bottom: 1px solid var(--sr-border); border-left: 4px solid var(--sr-primary); padding: 11px 16px; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
     .sr-card-head h2 { margin: 0; font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--sr-text); }
-    .sr-card-body { padding: 18px 20px; }
+    .sr-card-body { padding: 18px; }
 
-    /* Chart Controls */
+    /* Session Select for Pie Chart */
+    .sr-select {
+        border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: var(--sr-text);
+        font-size: 12px; font-weight: 700; padding: 5px 10px; cursor: pointer; outline: none;
+    }
+    .sr-select:focus { border-color: var(--sr-primary); box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12); }
+
+    /* Profile Doughnut Layout (Matching ACE-III Callout Width) */
+    .sr-profile-layout { display: grid; grid-template-columns: 450px minmax(0, 1fr); align-items: center; gap: 22px; }
+    .sr-profile-chart-wrap { position: relative; width: 100%; height: 255px; margin: 0 auto; }
+    .sr-profile-legend { display: grid; gap: 8px; }
+    .sr-profile-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 12px; border: 1px solid var(--sr-border-soft); border-radius: 9px; background: #fff; }
+    .sr-profile-item.is-active { border-color: var(--sr-primary); background: var(--sr-primary-soft); }
+    .sr-profile-item-label { display: flex; align-items: center; gap: 9px; color: #334155; font-size: 12.5px; font-weight: 600; }
+    .sr-profile-swatch { flex: 0 0 10px; width: 10px; height: 10px; border-radius: 50%; }
+    .sr-profile-item strong { color: var(--sr-text); font-size: 12px; white-space: nowrap; }
+
+    /* Trend Chart */
     .sr-chart-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .sr-btn-group { display: inline-flex; background: #e2e8f0; padding: 2px; border-radius: 8px; }
-    .sr-toggle-btn { border: 0; background: transparent; color: #475569; font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 6px; cursor: pointer; transition: all 0.15s ease; }
+    .sr-toggle-btn { border: 0; background: transparent; color: #475569; font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
     .sr-toggle-btn.is-active { background: #fff; color: var(--sr-primary); box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12); }
-
-    /* Full-Width Scalable Trend Chart */
-    .sr-chart-wrap { position: relative; width: 100%; height: 300px; }
-    .sr-chart-legend { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--sr-border-soft); font-size: 12px; color: var(--sr-muted); }
-    .sr-legend-items { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .sr-chart-wrap { position: relative; width: 100%; height: 290px; }
+    .sr-chart-legend { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--sr-border-soft); font-size: 12px; color: var(--sr-muted); }
+    .sr-legend-items { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
     .sr-legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; }
     .sr-legend-dash { display: inline-block; width: 16px; height: 0; border-top: 2px dashed #f59e0b; vertical-align: middle; margin-right: 5px; }
 
-    /* Detailed Table */
+    /* Responsive Table (Desktop Table -> Mobile Cards) */
     .sr-table { width: 100%; border-collapse: separate; border-spacing: 0; }
     .sr-table thead th { background: #f8fafc; color: #475569; font-size: 10.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; padding: 10px 12px; border-bottom: 1.5px solid var(--sr-border); white-space: nowrap; }
     .sr-table tbody td { padding: 10px 12px; border-bottom: 1px solid var(--sr-border-soft); font-size: 12.5px; color: #334155; vertical-align: middle; }
@@ -491,33 +729,218 @@ require 'layout/base.php';
     .sr-view-link:hover { background: #0f766e; color: #fff; }
 
     /* Signature Footer */
-    .sr-sign-footer { display: flex; justify-content: space-between; align-items: flex-end; gap: 40px; margin-top: 28px; padding: 18px 8px 6px; border-top: 1px solid #e2e8f0; break-inside: avoid; page-break-inside: avoid; }
-    .sr-sign-block { width: 230px; text-align: center; }
-    .sr-sign-line { border-top: 1px solid #334155; margin-top: 40px; padding-top: 7px; }
+    .sr-sign-footer { display: flex; justify-content: space-between; align-items: flex-end; gap: 36px; margin-top: 26px; padding: 16px 8px 6px; border-top: 1px solid #e2e8f0; break-inside: avoid; page-break-inside: avoid; }
+    .sr-sign-block { width: 220px; text-align: center; }
+    .sr-sign-line { border-top: 1px solid #334155; margin-top: 38px; padding-top: 7px; }
     .sr-sign-title { font-size: 12.5px; font-weight: 700; color: #0f172a; }
     .sr-sign-sub { font-size: 11px; color: #64748b; margin-top: 2px; }
 
     .sr-empty { margin: 28px auto; max-width: 640px; padding: 32px; border: 1px solid #fecaca; border-radius: 14px; background: #fef2f2; color: #991b1b; text-align: center; }
 
-    @media (max-width: 992px) {
+    /* Tablet Breakpoint */
+    @media (max-width: 991px) {
         .sr-demo-grid, .sr-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    }
-    @media (max-width: 600px) {
-        .sr-page { padding: 14px 10px 30px; }
-        .sr-demo-grid, .sr-kpi-grid { grid-template-columns: 1fr; }
-        .sr-chart-wrap { height: 240px; }
-        .sr-sign-footer { flex-direction: column; align-items: stretch; gap: 24px; }
-        .sr-sign-block { width: 100%; }
+        .sr-profile-layout { grid-template-columns: 1fr; gap: 18px; }
     }
 
-    @page { size: A4 portrait; margin: 0; }
+    /* Mobile Breakpoint (Stacked Cards for Table) */
+    @media (max-width: 767px) {
+        .sr-page { padding: 12px 10px 30px; }
+        .sr-hero { padding: 16px; }
+        .sr-demo-grid { grid-template-columns: 1fr; gap: 8px; }
+        .sr-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+        .sr-kpi { padding: 12px; }
+        .sr-kpi-val strong { font-size: 20px; }
+        .sr-card-body { padding: 14px; }
+        .sr-chart-wrap { height: 230px; }
+        .sr-profile-chart-wrap { height: 235px; }
+        .sr-sign-footer { flex-direction: column; align-items: stretch; gap: 20px; }
+        .sr-sign-block { width: 100%; }
+
+        .sr-table thead { display: none; }
+        .sr-table tbody { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
+        .sr-table tbody tr {
+            display: block; border: 1px solid var(--sr-border);
+            border-radius: 11px; padding: 10px 12px; background: #fff;
+        }
+        .sr-table tbody td {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 6px 0; border-bottom: 1px dashed var(--sr-border-soft); text-align: right;
+        }
+        .sr-table tbody td:last-child { border-bottom: 0; }
+        .sr-table tbody td::before {
+            content: attr(data-label);
+            font-size: 11px; font-weight: 700; text-transform: uppercase;
+            color: var(--sr-muted); text-align: left; padding-right: 12px;
+        }
+    }
+
+    /* =========================================================
+       PRINT / PDF LAYOUT (Page 1: Charts | Page 2: Table)
+       ========================================================= */
+    @page {
+        size: A4 portrait;
+        margin: 8mm 10mm;
+    }
+
     @media print {
-        html, body { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; background: #fff !important; margin: 0 !important; padding: 0 !important; }
-        .sr-topbar, .sr-chart-controls, .admin-sidebar, .admin-navbar, .sidebar-backdrop, .no-print { display: none !important; }
-        .sr-page { max-width: 100% !important; padding: 8mm 10mm !important; margin: 0 !important; }
-        .sr-hero, .sr-kpi, .sr-card { box-shadow: none !important; }
-        .sr-demo-grid, .sr-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 8px !important; }
-        .sr-chart-wrap { height: 230px !important; }
+        html, body {
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+            background: #fff !important;
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+
+        .sr-topbar,
+        .sr-chart-controls,
+        .sr-select,
+        .admin-sidebar,
+        .admin-navbar,
+        .sidebar-backdrop,
+        .no-print {
+            display: none !important;
+        }
+
+        .sr-page {
+            max-width: 100% !important;
+            padding: 0 !important;
+            margin: 0 !important;
+        }
+
+        /* Page 1: Header + KPIs + Pie + Trend cleanly fit */
+        .sr-hero {
+            padding: 13px 16px !important;
+            box-shadow: none !important;
+        }
+        .sr-hero h1 { font-size: 20px !important; }
+        .sr-demo-grid {
+            grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+            gap: 8px !important;
+            margin-top: 10px !important;
+            padding-top: 10px !important;
+        }
+        .sr-demo-item { padding: 6px 9px !important; }
+
+        .sr-kpi-grid {
+            grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+            gap: 8px !important;
+            margin-top: 10px !important;
+        }
+        .sr-kpi {
+            padding: 10px 12px !important;
+            box-shadow: none !important;
+        }
+        .sr-kpi-val strong { font-size: 19px !important; }
+
+        .sr-card {
+            margin-top: 12px !important;
+            box-shadow: none !important;
+            overflow: hidden !important;
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+        .sr-card-head { padding: 8px 14px !important; }
+        .sr-card-body { padding: 14px !important; }
+
+        /* Pie Chart with Callout Labels in PDF (Matching ACE-III) */
+        .sr-profile-layout {
+            display: grid !important;
+            grid-template-columns: 360px minmax(0, 1fr) !important;
+            gap: 16px !important;
+            align-items: center !important;
+        }
+        .sr-profile-chart-wrap {
+            width: 100% !important;
+            height: 225px !important;
+            margin: 0 auto !important;
+            display: flex !important;
+            justify-content: center !important;
+            align-items: center !important;
+        }
+        .sr-profile-chart-wrap canvas {
+            margin: 0 auto !important;
+            display: block !important;
+        }
+        .sr-profile-item { padding: 7px 10px !important; font-size: 11.5px !important; }
+
+        /* Trend Chart: uses remaining space on Page 1 */
+        .sr-chart-wrap {
+            width: 100% !important;
+            height: 265px !important;
+            padding-right: 12px !important;
+            box-sizing: border-box !important;
+            position: relative !important;
+            overflow: hidden !important;
+        }
+        .sr-chart-wrap canvas {
+            max-width: 100% !important;
+            max-height: 265px !important;
+        }
+        .sr-chart-legend {
+            margin-top: 10px !important;
+            padding-top: 8px !important;
+            font-size: 11px !important;
+        }
+
+        /* Page 2: Detailed Session Breakdown */
+        .sr-breakdown-card {
+            break-before: page !important;
+            page-break-before: always !important;
+            margin-top: 0 !important;
+            break-inside: auto !important;
+            page-break-inside: auto !important;
+        }
+
+        .table-responsive { overflow: visible !important; }
+        .sr-table {
+            display: table !important;
+            width: 100% !important;
+            border-collapse: collapse !important;
+        }
+        .sr-table thead { display: table-header-group !important; }
+        .sr-table tbody {
+            display: table-row-group !important;
+            padding: 0 !important;
+        }
+        .sr-table tr {
+            display: table-row !important;
+            border: none !important;
+            border-radius: 0 !important;
+            padding: 0 !important;
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+        .sr-table th,
+        .sr-table td {
+            display: table-cell !important;
+            text-align: left !important;
+            padding: 8px 8px !important;
+            font-size: 11.5px !important;
+            border-bottom: 1px solid #e2e8f0 !important;
+        }
+        .sr-table th.no-print,
+        .sr-table td.no-print {
+            display: none !important;
+        }
+        .sr-table tbody td::before {
+            display: none !important;
+            content: none !important;
+        }
+
+        /* Signature Footer: Always side-by-side in Print/PDF */
+        .sr-sign-footer {
+            display: flex !important;
+            flex-direction: row !important;
+            justify-content: space-between !important;
+            align-items: flex-end !important;
+            gap: 40px !important;
+            margin-top: 36px !important;
+        }
+        .sr-sign-block {
+            width: 220px !important;
+            text-align: center !important;
+        }
     }
 </style>
 
@@ -539,7 +962,8 @@ require 'layout/base.php';
             <p class="mb-0"><?php echo session_rep_escape($load_error); ?></p>
         </section>
     <?php else: ?>
-        <!-- COMPACT EXECUTIVE HERO -->
+
+        <!-- 1. EXECUTIVE HERO WITH CLEAN PATIENT DETAILS ONLY -->
         <header class="sr-hero">
             <div class="sr-hero-top">
                 <div>
@@ -547,7 +971,11 @@ require 'layout/base.php';
                     <h1><?php echo session_rep_escape($cfg['full_title']); ?></h1>
                     <p class="sr-subtitle"><?php echo session_rep_escape($cfg['subtitle']); ?></p>
                 </div>
-                <div>
+                <div class="sr-hero-badges">
+                    <span class="sr-hero-pill">
+                        <i class="bi bi-calendar-range" aria-hidden="true"></i>
+                        <?php echo session_rep_escape($date_range_text); ?>
+                    </span>
                     <span class="sr-hero-pill">
                         <i class="bi bi-layers" aria-hidden="true"></i>
                         <?php echo $total_sessions; ?> Session<?php echo $total_sessions === 1 ? '' : 's'; ?>
@@ -556,16 +984,16 @@ require 'layout/base.php';
             </div>
 
             <div class="sr-demo-grid">
-                <?php foreach ($demographics_list as $demo_label => $demo_value): ?>
+                <?php foreach ($patient_details as $pd): ?>
                     <div class="sr-demo-item">
-                        <span><?php echo session_rep_escape($demo_label); ?></span>
-                        <strong title="<?php echo session_rep_escape($demo_value); ?>"><?php echo session_rep_escape($demo_value); ?></strong>
+                        <span><i class="bi <?php echo session_rep_escape($pd['icon']); ?>" aria-hidden="true"></i> <?php echo session_rep_escape($pd['label']); ?></span>
+                        <strong title="<?php echo session_rep_escape($pd['value']); ?>"><?php echo session_rep_escape($pd['value']); ?></strong>
                     </div>
                 <?php endforeach; ?>
             </div>
         </header>
 
-        <!-- 4-COLUMN CLINICAL MILESTONES STRIP -->
+        <!-- 2. 4-COLUMN CLINICAL MILESTONES STRIP -->
         <div class="sr-kpi-grid">
             <div class="sr-kpi" style="--kpi-accent: #0f766e;">
                 <span class="sr-kpi-label">Latest Score</span>
@@ -610,7 +1038,43 @@ require 'layout/base.php';
             </div>
         </div>
 
-        <!-- FULL-WIDTH SCALABLE LONGITUDINAL TREND CHART -->
+        <!-- 3. INTERACTIVE ALL-SESSIONS + PER-SESSION DOUGHNUT PROFILE -->
+        <?php if ($default_view): ?>
+        <section class="sr-card" aria-labelledby="assessmentProfileTitle">
+            <div class="sr-card-head">
+                <h2 id="assessmentProfileTitle"><?php echo session_rep_escape($cfg['profile_title']); ?></h2>
+                <div class="d-flex align-items-center gap-2">
+                    <select id="profileSessionSelect" class="sr-select" aria-label="Select session for chart">
+                        <?php foreach ($profile_views as $vk => $pv): ?>
+                            <option value="<?php echo session_rep_escape($vk); ?>">
+                                <?php echo session_rep_escape($pv['option_label']); ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+            </div>
+            <div class="sr-card-body">
+                <div class="sr-profile-layout">
+                    <div class="sr-profile-chart-wrap">
+                        <canvas id="assessmentProfileChart" role="img" aria-label="<?php echo session_rep_escape($cfg['profile_title']); ?>"></canvas>
+                    </div>
+                    <div class="sr-profile-legend" id="profileLegendList">
+                        <?php foreach ($default_view['segments'] as $segment): ?>
+                            <div class="sr-profile-item<?php echo !empty($segment['active']) ? ' is-active' : ''; ?>">
+                                <span class="sr-profile-item-label">
+                                    <span class="sr-profile-swatch" style="background:<?php echo session_rep_escape($segment['color']); ?>;"></span>
+                                    <?php echo session_rep_escape($segment['label']); ?>
+                                </span>
+                                <strong><?php echo session_rep_escape($segment['display']); ?></strong>
+                            </div>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+            </div>
+        </section>
+        <?php endif; ?>
+
+        <!-- 4. FULL-WIDTH SCALABLE LONGITUDINAL TREND CHART -->
         <section class="sr-card" aria-labelledby="trendChartTitle">
             <div class="sr-card-head">
                 <h2 id="trendChartTitle">Score Progression Over Sessions</h2>
@@ -644,8 +1108,8 @@ require 'layout/base.php';
             </div>
         </section>
 
-        <!-- DETAILED SESSION BREAKDOWN TABLE -->
-        <section class="sr-card">
+        <!-- 5. RESPONSIVE DETAILED SESSION BREAKDOWN TABLE (PAGE 2 IN PRINT) -->
+        <section class="sr-card sr-breakdown-card">
             <div class="sr-card-head">
                 <h2>Detailed Session Breakdown</h2>
                 <span class="sr-pill sr-pill-g"><?php echo $total_sessions; ?> Session<?php echo $total_sessions === 1 ? '' : 's'; ?></span>
@@ -676,22 +1140,22 @@ require 'layout/base.php';
                                 $dp_html = '<span class="sr-delta sr-delta-flat">0</span>';
                             } else {
                                 $dp_good = $higher_better ? ($dp > 0) : ($dp < 0);
-                                $dp_cls = $dp_good ? 'sr-delta-good' : 'sr-delta-bad';
+                                $dp_cls  = $dp_good ? 'sr-delta-good' : 'sr-delta-bad';
                                 $dp_html = '<span class="sr-delta ' . $dp_cls . '">' . ($dp > 0 ? '+' : '') . $dp . '</span>';
                             }
                         ?>
                             <tr>
-                                <td><strong><?php echo session_rep_escape($srow['label']); ?></strong></td>
-                                <td style="white-space:nowrap;"><?php echo session_rep_escape($srow['date']); ?></td>
-                                <?php foreach ($srow['extra_cells'] as $cell_html): ?>
-                                    <td><?php echo $cell_html; ?></td>
+                                <td data-label="Session"><strong><?php echo session_rep_escape($srow['label']); ?></strong></td>
+                                <td data-label="Date" style="white-space:nowrap;"><?php echo session_rep_escape($srow['date']); ?></td>
+                                <?php foreach ($srow['extra_cells'] as $c_idx => $cell_html): ?>
+                                    <td data-label="<?php echo session_rep_escape($cfg['columns'][$c_idx] ?? 'Metric'); ?>"><?php echo $cell_html; ?></td>
                                 <?php endforeach; ?>
-                                <td><span class="sr-pill sr-pill-total"><?php echo $srow['total']; ?> / <?php echo $max_score; ?></span></td>
-                                <td><?php echo $dp_html; ?></td>
+                                <td data-label="Total"><span class="sr-pill sr-pill-total"><?php echo $srow['total']; ?> / <?php echo $max_score; ?></span></td>
+                                <td data-label="Change"><?php echo $dp_html; ?></td>
                                 <?php if (($cfg['source'] ?? 'dedicated') !== 'responses'): ?>
-                                    <td><?php echo session_rep_escape($srow['clinician']); ?></td>
+                                    <td data-label="Clinician"><?php echo session_rep_escape($srow['clinician']); ?></td>
                                 <?php endif; ?>
-                                <td class="no-print">
+                                <td data-label="Report" class="no-print">
                                     <?php if ($srow['can_view_report']): ?>
                                         <a class="sr-view-link" href="<?php echo session_rep_escape($cfg['report_url'] . $srow['id']); ?>">
                                             <i class="fa-solid fa-file-waveform"></i> View
@@ -707,7 +1171,7 @@ require 'layout/base.php';
             </div>
         </section>
 
-        <!-- SIGNATURE FOOTER -->
+        <!-- 6. SIGNATURE FOOTER -->
         <div class="sr-sign-footer">
             <div class="sr-sign-block">
                 <div class="sr-sign-line">
@@ -728,15 +1192,200 @@ require 'layout/base.php';
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script>
 $(function () {
+    // 1. INTERACTIVE PROFILE DOUGHNUT CHART (ALL SESSIONS + PER-SESSION) WITH CALLOUT LABELS
+    var profileViews  = <?php echo json_encode($profile_views, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_HEX_TAG); ?>;
+    var profileCanvas = document.getElementById('assessmentProfileChart');
+    var profileChart  = null;
+
+    function escHtml(str) {
+        return String(str).replace(/[&<>"']/g, function (m) {
+            return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m];
+        });
+    }
+
+    function renderProfile(viewKey) {
+        if (!profileCanvas || !profileViews[viewKey]) return;
+        var view = profileViews[viewKey];
+        var segs = view.segments || [];
+
+        var legendHtml = segs.map(function (item) {
+            return '<div class="sr-profile-item' + (item.active ? ' is-active' : '') + '">'
+                + '<span class="sr-profile-item-label">'
+                + '<span class="sr-profile-swatch" style="background:' + escHtml(item.color) + ';"></span>'
+                + escHtml(item.label)
+                + '</span>'
+                + '<strong>' + escHtml(item.display) + '</strong>'
+                + '</div>';
+        }).join('');
+        $('#profileLegendList').html(legendHtml);
+
+        if (profileChart) profileChart.destroy();
+
+        var profileCalloutAndCenter = {
+            id: 'profileCalloutAndCenter',
+            afterDatasetsDraw: function (chart) {
+                var ctx  = chart.ctx;
+                var meta = chart.getDatasetMeta(0);
+                var data = chart.data.datasets[0].data;
+
+                if (!meta.data || !meta.data.length) return;
+
+                ctx.save();
+
+                // 1. Exact center me Score / Mean
+                var centerX = meta.data[0].x;
+                var centerY = meta.data[0].y;
+                ctx.textAlign    = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillStyle    = '#0f172a';
+                ctx.font         = '900 28px system-ui, -apple-system, sans-serif';
+                ctx.fillText(String(view.center_main || ''), centerX, centerY - 10);
+
+                ctx.fillStyle = '#64748b';
+                ctx.font      = '700 11.5px system-ui, -apple-system, sans-serif';
+                ctx.fillText(String(view.center_sub || ''), centerX, centerY + 10);
+
+                if (view.center_note) {
+                    ctx.fillStyle = '#0f766e';
+                    ctx.font      = '700 10px system-ui, -apple-system, sans-serif';
+                    ctx.fillText(String(view.center_note), centerX, centerY + 24);
+                }
+
+                // 2. Har slice ke bagal me Name + Value/Range (anti-overlap ke saath)
+                var rightItems = [];
+                var leftItems  = [];
+
+                meta.data.forEach(function (arc, index) {
+                    var value = Number(data[index] || 0);
+                    if (!value || value <= 0) return;
+
+                    var seg   = segs[index] || {};
+                    var angle = (arc.startAngle + arc.endAngle) / 2;
+                    var cos   = Math.cos(angle);
+                    var sin   = Math.sin(angle);
+                    var item  = {
+                        text: String(seg.callout || seg.label || ''),
+                        color: seg.color || '#475569',
+                        active: !!seg.active,
+                        x1: arc.x + cos * (arc.outerRadius + 2),
+                        y1: arc.y + sin * (arc.outerRadius + 2),
+                        x2: arc.x + cos * (arc.outerRadius + 11),
+                        y2: arc.y + sin * (arc.outerRadius + 11),
+                        isRight: cos >= 0
+                    };
+                    if (item.isRight) {
+                        rightItems.push(item);
+                    } else {
+                        leftItems.push(item);
+                    }
+                });
+
+                function drawSide(items) {
+                    if (!items.length) return;
+                    items.sort(function (a, b) { return a.y2 - b.y2; });
+                    var minGap = 22;
+                    for (var i = 1; i < items.length; i++) {
+                        if (items[i].y2 - items[i - 1].y2 < minGap) {
+                            items[i].y2 = items[i - 1].y2 + minGap;
+                        }
+                    }
+
+                    // Keep within canvas vertical bounds
+                    var maxY = chart.height - 14;
+                    if (items[items.length - 1].y2 > maxY) {
+                        var shift = items[items.length - 1].y2 - maxY;
+                        for (var j = items.length - 1; j >= 0; j--) {
+                            items[j].y2 -= shift;
+                            if (j > 0 && items[j].y2 - items[j - 1].y2 < minGap) {
+                                items[j - 1].y2 = items[j].y2 - minGap;
+                            }
+                        }
+                    }
+                    if (items[0].y2 < 14) {
+                        items[0].y2 = 14;
+                    }
+
+                    ctx.font         = '700 10.5px system-ui, -apple-system, sans-serif';
+                    ctx.textBaseline = 'middle';
+
+                    items.forEach(function (item) {
+                        var x3 = item.x2 + (item.isRight ? 8 : -8);
+                        ctx.beginPath();
+                        ctx.moveTo(item.x1, item.y1);
+                        ctx.lineTo(item.x2, item.y2);
+                        ctx.lineTo(x3, item.y2);
+                        ctx.strokeStyle = item.active ? item.color : '#475569';
+                        ctx.lineWidth   = item.active ? 1.5 : 1.15;
+                        ctx.stroke();
+
+                        ctx.fillStyle = '#0f172a';
+                        ctx.textAlign = item.isRight ? 'left' : 'right';
+                        ctx.fillText(item.text, x3 + (item.isRight ? 4 : -4), item.y2);
+                    });
+                }
+
+                drawSide(rightItems);
+                drawSide(leftItems);
+
+                ctx.restore();
+            }
+        };
+
+        profileChart = new Chart(profileCanvas, {
+            type: 'doughnut',
+            data: {
+                labels: segs.map(function (item) { return item.label; }),
+                datasets: [{
+                    data: segs.map(function (item) { return item.value; }),
+                    backgroundColor: segs.map(function (item) { return item.color; }),
+                    borderColor: '#ffffff',
+                    borderWidth: 2,
+                    hoverOffset: 5
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                cutout: '64%',
+                layout: {
+                    padding: { top: 22, bottom: 22, left: 108, right: 108 }
+                },
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        backgroundColor: '#0f172a',
+                        padding: 10,
+                        cornerRadius: 8,
+                        callbacks: {
+                            label: function (context) {
+                                var item = segs[context.dataIndex];
+                                return item ? ' ' + item.label + ': ' + item.display : '';
+                            }
+                        }
+                    }
+                }
+            },
+            plugins: [profileCalloutAndCenter]
+        });
+    }
+
+    if (profileCanvas && profileViews.all) {
+        renderProfile('all');
+        $('#profileSessionSelect').on('change', function () {
+            renderProfile(String($(this).val()));
+        });
+    }
+
+    // 2. LONGITUDINAL TREND CHART
     var canvas = document.getElementById('longitudinalTrendChart');
     if (!canvas) return;
 
-    var allData = <?php echo json_encode($chart_payload, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_HEX_TAG); ?>;
-    var maxScore = <?php echo (int) $max_score; ?>;
-    var meanScore = <?php echo json_encode((float) $avg_total); ?>;
+    var allData      = <?php echo json_encode($chart_payload, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_HEX_TAG); ?>;
+    var maxScore     = <?php echo (int) $max_score; ?>;
+    var meanScore    = <?php echo json_encode((float) $avg_total); ?>;
     var currentRange = 'all';
-    var currentType = 'line';
-    var trendChart = null;
+    var currentType  = 'line';
+    var trendChart   = null;
 
     function getSlice() {
         if (currentRange === 'all') return allData;
@@ -745,19 +1394,17 @@ $(function () {
     }
 
     function renderChart() {
-        var slice = getSlice();
-        var labels = slice.map(function (d) { return slice.length > 10 ? d.short : d.label; });
-        var scores = slice.map(function (d) { return d.score; });
+        var slice    = getSlice();
+        var labels   = slice.map(function (d) { return slice.length > 10 ? d.short : d.label; });
+        var scores   = slice.map(function (d) { return d.score; });
         var meanLine = slice.map(function () { return meanScore; });
 
-        var ctx = canvas.getContext('2d');
+        var ctx      = canvas.getContext('2d');
         var gradient = ctx.createLinearGradient(0, 0, 0, 280);
         gradient.addColorStop(0, 'rgba(15, 118, 110, 0.24)');
         gradient.addColorStop(1, 'rgba(15, 118, 110, 0.01)');
 
-        if (trendChart) {
-            trendChart.destroy();
-        }
+        if (trendChart) trendChart.destroy();
 
         var mainDataset = currentType === 'line'
             ? {
@@ -870,10 +1517,12 @@ $(function () {
     renderChart();
 
     window.addEventListener('beforeprint', function () {
-        if (trendChart) trendChart.resize();
+        if (profileChart) { profileChart.resize(360, 225); profileChart.update('none'); }
+        if (trendChart)   { trendChart.resize();           trendChart.update('none'); }
     });
     window.addEventListener('afterprint', function () {
-        if (trendChart) trendChart.resize();
+        if (profileChart) { profileChart.resize(); profileChart.update('none'); }
+        if (trendChart)   { trendChart.resize();   trendChart.update('none'); }
     });
 });
 </script>

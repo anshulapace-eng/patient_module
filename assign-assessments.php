@@ -156,13 +156,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['assign_assessments'])
             $already_pending_count = 0;
 
             $check_stmt  = $conn->prepare("SELECT id, access_token FROM assigned_assessments WHERE patient_id = ? AND assessment_id = ? AND status = 'Pending' LIMIT 1");
-            $stmt_assign = $assignment_owner_ready
-                ? $conn->prepare("INSERT INTO assigned_assessments (patient_id, assessment_id, status, access_token, assigned_by) VALUES (?, ?, 'Pending', ?, ?)")
-                : false;
-            $assigned_by = (int) ($_SESSION['user_id'] ?? 0);
+            $stmt_assign = $conn->prepare("INSERT INTO assigned_assessments (patient_id, assessment_id, status, access_token) VALUES (?, ?, 'Pending', ?)");
 
-            if (!$check_stmt) {
-                $error_msg = 'Could not verify existing assignments. Please try again.';
+            if (!$check_stmt || !$stmt_assign) {
+                $error_msg = 'Could not process assignments. Please try again.';
             } else {
                 foreach ($assessment_ids as $a_id) {
                     $a_id = (int) $a_id;
@@ -177,11 +174,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['assign_assessments'])
                         $already_pending_count++;
                     } else {
                         $token = bin2hex(random_bytes(16));
-                        if (!$stmt_assign) {
-                            $error_msg = 'Assignment ownership could not be saved. Please contact the system administrator.';
-                            break;
-                        }
-                        $stmt_assign->bind_param("iisi", $patient_id, $a_id, $token, $assigned_by);
+                        $stmt_assign->bind_param("iis", $patient_id, $a_id, $token);
                         if ($stmt_assign->execute()) {
                             $newly_assigned_count++;
                             $asmt_info = $assessments_map[$a_id] ?? ['title' => 'Assessment #' . $a_id, 'form_url' => ''];
@@ -192,9 +185,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['assign_assessments'])
                         }
                     }
                 }
-                $check_stmt->close();
             }
 
+            if ($check_stmt) {
+                $check_stmt->close();
+            }
             if ($stmt_assign) {
                 $stmt_assign->close();
             }
